@@ -2,6 +2,44 @@
 
 本项目提供了针对乐聚轮臂 机器人的双臂逆运动学求解方案，基于 Pinocchio 动力学库和 CasADi 优化框架实现。主要包含基础优化版本和高性能代码生成版本。
 
+## 双臂速度 IK 与定向直线
+
+[`LJArmVelocityIK`](leju_lb_velocity_ik.py) 用当前关节角和末端速度求解左右臂关节速度。速度求解依赖 Pinocchio 和 NumPy。默认加载仓库中的 `biped_s45.urdf`，基座坐标系为 `base_link`，末端坐标系为 `zarm_l7_end_effector` 和 `zarm_r7_end_effector`。线速度使用 m/s，角速度和关节速度使用 rad/s，关节位置使用 rad。
+
+在仓库根目录运行以下离线示例。接入遥操作时，每个周期都应从最新的完整关节观测构造 `positions`，并按 `required_joint_names` 提供所有运动关节的位置。
+
+```python
+from ik.leju_lb_velocity_ik import LJArmVelocityIK, Twist
+
+solver = LJArmVelocityIK(joint_velocity_scale=0.05, horizon_s=0.1)
+positions = dict.fromkeys(solver.required_joint_names, 0.0)
+positions.update(zarm_l2_joint=0.25, zarm_l3_joint=0.15, zarm_l4_joint=-1.10)
+
+# 以基座坐标系为参考，给左臂 +Z 线速度。
+command = Twist(linear_m_s=(0.0, 0.0, 0.03), frame="base")
+result = solver.solve_velocity(positions, left=command)
+print(result.success, result.joint_velocities_rad_s, result.scale, result.message)
+
+# 固定一条起始于当前 TCP、平行于当前工具 +X 轴的直线。
+line = solver.start_line(positions, "left", (1.0, 0.0, 0.0), frame="tool")
+# 每个控制周期用最新观测更新速度，修正横向偏差并维持起始姿态。
+command = solver.line_twist(positions, line, speed_m_s=0.03)
+result = solver.solve_velocity(positions, left=command)
+```
+
+- `Twist` 的 `frame` 可取 `base` 或 `tool`，分别用基座轴和当前 TCP 轴表示速度。`angular_rad_s` 指定角速度，默认三轴为零。
+- `start_line` 固定起点和方向。使用 `frame="tool"` 时，方向按开始跟踪时的工具朝向确定。切换方向时重新创建直线。
+- `solve_velocity` 可单独提供 `left`、`right`，也可同时提供两臂速度。返回字典以关节名索引，包含本次请求所涉及的手臂。为满足关节速度限位和预测位置限位，速度向量按同一个 `scale` 缩放。双臂请求共用这一比例。
+- 输入格式错误或关节状态无效时抛出 `ValueError`。当前姿态下无法跟踪要求的非零速度时，返回 `success=False` 和零关节速度。
+
+从仓库根目录运行数值测试。
+
+```bash
+python -m unittest discover -s tests
+```
+
+示例和测试覆盖数值求解。接入设备需要独立的关节速度控制、碰撞检查和停止机制，实际更新频率以控制器测量为准。
+
 ## 安装依赖
 ```bash
 conda install pinocchio=3.6.0 -c conda-forge
