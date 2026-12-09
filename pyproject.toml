@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "platform-ik"
+version = "0.2.0"
+description = "General-purpose position and differential inverse kinematics built on Pinocchio"
+readme = "ik/readme.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "pin>=3.0",
+]
+
+[project.optional-dependencies]
+casadi = ["casadi>=3.6"]
+ros = ["roslibpy>=1.6"]
+dev = ["pytest>=7.4"]
+
+[tool.setuptools.packages.find]
+include = ["ik*"]

@@ -1,111 +1,43 @@
-我直接给你**最精简、必须修改、绝对不能漏**的核心部分！
-你换**任何新机械臂**，只需要改我下面提取的这些地方，**其他代码完全不用动**！
+# 新机械臂快速适配指南
 
-# 🔥 必须修改的核心代码（只改这些！）
-我已经帮你**全部提取出来**了，一个不多、一个不少。
+现在只需通过 `RobotConfig` 声明 URDF 与末端执行器，无需修改任何核心求解器代码：
 
----
+1. **Python 配置方式**：
+   ```python
+   from ik import EndEffectorConfig, GeneralPositionIK, GeneralVelocityIK, Pose, RobotConfig
 
-# 1️⃣ URDF 路径（必须改）
-```python
-def __init__(self,urdf_path='./urdf/biped_s45.urdf',  # ← 改这里！
-```
-换成你的新机械臂 URDF 路径。
+   cfg = RobotConfig(
+       urdf_path="/path/to/robot.urdf",
+       base_frame="base_link",
+       end_effectors=(
+           EndEffectorConfig(
+               name="ee",
+               frame_name="tool0",
+               # 可选：自定义末端工具偏移
+               tool_offset=Pose.from_rpy(0, 0, 0, x=0.0, y=0.0, z=0.05),
+               # 可选：省略 active_joints 时会自动沿运动学树提取 base_frame -> frame_name 的所有活动关节，
+               # 其余关节（腿部、头部、灵巧手等）全部自动锁定。
+           ),
+       ),
+       # 可选：为冗余臂指定舒适标称姿态（替代全零位）
+       nominal_positions={},
+   )
+   pos_ik = GeneralPositionIK(cfg)
+   vel_ik = GeneralVelocityIK(cfg, kinematics=pos_ik.kinematics)
+   ```
 
----
+2. **JSON 配置方式**：
+   ```json
+   {
+     "urdf_path": "my_robot.urdf",
+     "base_frame": "base_link",
+     "end_effectors": [
+       {"name": "left", "frame_name": "left_tcp"},
+       {"name": "right", "frame_name": "right_tcp"}
+     ]
+   }
+   ```
+   使用 `RobotConfig.from_json("robot.json")` 加载即可。
 
-# 2️⃣ 要锁定的关节（必须改）
-```python
-self.mixed_jointsToLockIDs = [
-    # ===== 腿全部锁死 =====
-    "leg_l1_joint","leg_l2_joint","leg_l3_joint","leg_l4_joint","leg_l5_joint","leg_l6_joint",
-    "leg_r1_joint","leg_r2_joint","leg_r3_joint","leg_r4_joint","leg_r5_joint","leg_r6_joint",
-
-    # ===== 头锁死 =====
-    "zhead_1_joint","zhead_2_joint",
-]
-```
-**这里必须改成：你不想动的关节名称（从 URDF 里复制）**
-只保留**双臂活动**，其他全部锁死。
-
----
-
-# 3️⃣ 末端执行器关节名称（必须改）
-```python
-self.L_hand_id_joint = self.reduced_robot.model.getJointId('zarm_l7_joint')  # ← 改左臂最后一个关节
-self.R_hand_id_joint = self.reduced_robot.model.getJointId('zarm_r7_joint')  # ← 改右臂最后一个关节
-```
-
----
-
-# 4️⃣ 末端坐标系名称（必须改）
-```python
-self.reduced_robot.model.addFrame(
-    pin.Frame(
-        "L_ee",       # 可以不改
-        self.L_hand_id_joint,
-        pin.SE3.Identity(),  # 如果你末端有偏移，这里要改！
-        pin.FrameType.OP_FRAME
-    )
-)
-```
-如果你的末端**有额外 Tool frame 偏移**，必须改 `pin.SE3.Identity()`。
-
----
-
-# 5️⃣ 左臂 / 右臂 关节名字（必须改）
-```python
-names = [
-    "zarm_l1_joint","zarm_l2_joint","zarm_l3_joint",
-    "zarm_l4_joint","zarm_l5_joint","zarm_l6_joint","zarm_l7_joint"
-]
-
-names = [
-    "zarm_r1_joint","zarm_r2_joint","zarm_r3_joint",
-    "zarm_r4_joint","zarm_r5_joint","zarm_r6_joint","zarm_r7_joint"
-]
-```
-改成你**左臂7个关节 + 右臂7个关节**的真实名字。
-
----
-
-# 6️⃣ ROS 连接 IP（必须改）
-```python
-move_arm = UseIKMoveArm(ip='192.168.1.236',port=9090,use_so=use_so)
-```
-
----
-
-# 7️⃣ 目标位姿（自己改）
-```python
-left_target = {
-"pos": np.array([0.20, 0.30, 0.20]),
-"quat": left_quat
-}
-right_target = {
-    "pos": np.array([0.20, -0.30, 0.20]),
-    "quat": right_quat
-}
-```
-
----
-
-# 🟢 总结：必须改的只有 7 处
-1. URDF 路径
-2. 锁定关节列表
-3. 左右臂最后一个关节名
-4. 末端偏移（如有）
-5. 左臂 7 个关节名
-6. 右臂 7 个关节名
-7. 机器人 IP
-
----
-
-# 🎯 我可以直接给你生成
-**【新机械臂适配模板】**
-你只需要把：
-- URDF
-- 关节名字列表
-发给我，我直接帮你生成**可直接运行的适配后代码**！
-
-要不要我给你做**全自动适配版本**？
+3. **ROS 硬件控制（可选）**：
+   通过 `ik.adapters.kuavo_ros.KuavoROSController` 连接，支持环境变量 `KUAVO_ROS_HOST` / `KUAVO_ROS_PORT`。
