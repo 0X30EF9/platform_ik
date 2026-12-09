@@ -6,7 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "platform-ik"
 version = "0.2.0"
 description = "General-purpose position and differential inverse kinematics built on Pinocchio"
-readme = "ik/readme.md"
+readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",
