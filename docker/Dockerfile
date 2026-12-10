@@ -44,7 +44,8 @@ RUN set -eux; \
 RUN python3 -m venv --system-site-packages /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/venv/bin/pip install --no-cache-dir \
-       "numpy>=1.24" "scipy>=1.10" "pin>=3.0" "roslibpy>=1.6" "pytest>=7.4" \
+       "numpy>=1.24" "scipy>=1.10" "pin>=3.0" "roslibpy>=1.6" \
+    && /opt/venv/bin/pip install --no-cache-dir --ignore-installed "pytest>=7.4" \
     && if [ "${INSTALL_CASADI}" = "1" ]; then /opt/venv/bin/pip install --no-cache-dir "casadi>=3.6"; fi \
     && mkdir -p /workspaces/platform_ik \
     && chown -R "${USER_ID}:${GROUP_ID}" /opt/venv /workspaces
