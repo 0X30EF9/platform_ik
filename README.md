@@ -81,3 +81,23 @@ print(f"success={res.success}, time={res.solve_time_s*1000:.2f}ms")
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+## 可选 Docker 开发环境（`ros2-dev-workflow`）
+
+如果不想在宿主机手动配置 Pinocchio / ROS 2 环境，可直接一键启动内置 ROS 2 Jazzy + Pinocchio + `roslibpy` + `pytest` 的可选开发容器（不影响本地原生用法）：
+
+```bash
+# Linux / macOS / WSL2：进入交互式容器终端
+./scripts/run_dev.sh
+
+# 或直接通过容器执行测试
+./scripts/run_dev.sh pytest -v
+```
+
+```powershell
+# Windows (PowerShell + Docker Desktop)
+.\scripts\run_dev.ps1
+.\scripts\run_dev.ps1 pytest -v
+```
+
+也支持在 VS Code 中直接 **Reopen in Container**（配置见 `.devcontainer/devcontainer.json`）。如需包含可选 CasADi 后端，可在构建时传 `INSTALL_CASADI=1`（或 Windows 下传 `-WithCasadi`）。
