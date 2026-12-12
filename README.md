@@ -2,7 +2,7 @@
 
 基于 Pinocchio 构建的配置驱动、跨构型通用逆运动学（IK）引擎，同时支持：
 
-- **通用位置 IK（`GeneralPositionIK`）**：默认采用解析雅可比 Levenberg-Marquardt + 零空间姿态保持 + 活跃集限位投影，双臂 7-DOF 实测 **1~4 ms** 收敛至亚毫米精度（支持可选 CasADi/IPOPT 与哈希 `.so` 缓存后端）。
+- **通用位置 IK（`GeneralPositionIK`）**：默认采用解析雅可比 Levenberg-Marquardt + 零空间姿态/限位余量打磨 + 活跃集限位投影，双臂 7-DOF 实测 **1~4 ms** 收敛至亚毫米精度；支持 `diversity=True` SVD 零空间多分支采样与 `validator` 外部碰撞/约束复核自动恢复（支持可选 CasADi/IPOPT 与哈希 `.so` 缓存后端）。
 - **通用速度 IK（`GeneralVelocityIK`）**：按独立运动学链求解 + SVD 自适应奇异阻尼 + 有界 QP 限位规避（触及单关节限位时利用冗余自由度继续平滑跟踪，不卡死），支持定向直线跟踪与零速保持。
 - **任意固定基座 URDF 自动适配**：基于 `RobotConfig` 白名单配置，只需指定 `urdf_path` 和末端 frame，即可沿运动学树自动识别活动关节并锁死其余关节（包括腿部、头部、灵巧手等），自动识别双臂独立链或腰部耦合链。
 - **硬件通信解耦**：ROS Bridge 控制封装在独立适配器 `ik/adapters/kuavo_ros.py`（懒加载 `roslibpy`，复用持久化 publisher，并在发布前强制校验 `IKResult.success`）。

@@ -243,6 +243,26 @@ class StraightLine:
 
 
 @dataclass(frozen=True)
+class IKCandidate:
+    """Single verified joint-space candidate from multi-branch / nullspace IK."""
+
+    q: np.ndarray
+    joint_positions: dict[str, float]
+    position_errors: dict[str, float]
+    orientation_errors: dict[str, float]
+    min_limit_margin: float
+    max_joint_delta: float
+
+    @property
+    def max_position_error(self) -> float:
+        return max(self.position_errors.values(), default=0.0)
+
+    @property
+    def max_orientation_error(self) -> float:
+        return max(self.orientation_errors.values(), default=0.0)
+
+
+@dataclass(frozen=True)
 class IKResult:
     """Structured output of position IK with explicit convergence and error metrics."""
 
@@ -254,6 +274,8 @@ class IKResult:
     iterations: int
     solve_time_s: float
     message: str
+    min_limit_margin: float = 0.0
+    candidates: tuple[IKCandidate, ...] = ()
 
     @property
     def max_position_error(self) -> float:

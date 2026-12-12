@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import logging
 import os
 from pathlib import Path
@@ -15,7 +15,7 @@ import pinocchio as pin
 
 from .config import PositionIKConfig, RobotConfig
 from .kinematics import RobotKinematics
-from .types import IKResult, Pose
+from .types import IKCandidate, IKResult, Pose
 
 
 logger = logging.getLogger(__name__)
@@ -112,11 +112,19 @@ class GeneralPositionIK:
         ori_tolerance: float | None = None,
         max_step_rad: float | None = None,
         max_restarts: int | None = None,
+        diversity: bool = False,
+        max_candidates: int = 8,
+        validator: Callable[[np.ndarray], bool] | None = None,
     ) -> IKResult:
         """Solve position IK for one or more configured end-effectors.
 
+        When ``diversity=True`` (or when ``validator`` rejects the fast primary solution),
+        redundant chains automatically sample multiple multi-start + SVD nullspace
+        branches so callers (e.g. MoveIt / FCL collision checkers) can pick a valid
+        collision-free posture without falling back to slower solvers.
+
         Never silently swallows invalid inputs (raises ValueError); returns an
-        ``IKResult`` with ``success=False`` if tolerances are not met.
+        ``IKResult`` with ``success=False`` if tolerances or ``validator`` are not met.
         """
         t0 = time.perf_counter()
         target_poses = self._normalize_targets(targets)
@@ -128,6 +136,7 @@ class GeneralPositionIK:
         ori_tol = cfg.ori_tolerance if ori_tolerance is None else float(ori_tolerance)
         step_cap = cfg.max_step_rad if max_step_rad is None else float(max_step_rad)
         restarts = cfg.max_restarts if max_restarts is None else int(max_restarts)
+        max_cands = max(1, min(16, int(max_candidates)))
         if step_cap is not None:
             restarts = 0
 
@@ -137,25 +146,46 @@ class GeneralPositionIK:
             low = np.maximum(low, q_start - step_cap)
             high = np.minimum(high, q_start + step_cap)
 
+        def _make_candidate(
+            q_vec: np.ndarray,
+            pe: Mapping[str, float],
+            oe: Mapping[str, float],
+            active_idx: np.ndarray,
+        ) -> IKCandidate:
+            margin = self._limit_margin(q_vec, active_idx, self.kinematics.lower_limits, self.kinematics.upper_limits)
+            return IKCandidate(
+                q=q_vec.copy(),
+                joint_positions=self.kinematics.q_to_dict(q_vec),
+                position_errors=dict(pe),
+                orientation_errors=dict(oe),
+                min_limit_margin=margin,
+                max_joint_delta=float(np.max(np.abs(q_vec - q_start))) if q_vec.size else 0.0,
+            )
+
         q_sol = q_start.copy()
         total_iters = 0
         pos_errors: dict[str, float] = {}
         ori_errors: dict[str, float] = {}
         all_converged = True
         messages: list[str] = []
+        active_indices_all: list[int] = []
+        group_candidate_lists: list[tuple[np.ndarray, list[tuple[np.ndarray, dict[str, float], dict[str, float], float]]]] = []
 
         # Solve each independent kinematic group separately.
         for group in self.kinematics.ee_groups:
             group_targets = {name: target_poses[name] for name in group if name in target_poses}
             if not group_targets:
                 continue
+            q_idx, _ = self._group_joint_indices(tuple(group_targets.keys()))
+            active_indices_all.extend(int(i) for i in q_idx)
 
-            if cfg.backend == "casadi":
+            if cfg.backend == "casadi" and not diversity:
                 g_q, g_iters, g_ok, g_pos, g_ori, g_msg = self._solve_group_casadi(
                     group, group_targets, q_sol, low, high, pos_tol, ori_tol
                 )
+                g_cands = [(g_q, g_pos, g_ori, self._limit_margin(g_q, q_idx, self.kinematics.lower_limits, self.kinematics.upper_limits))] if g_ok else []
             else:
-                g_q, g_iters, g_ok, g_pos, g_ori, g_msg = self._solve_group_lm(
+                g_q, g_iters, g_ok, g_pos, g_ori, g_msg, g_cands = self._solve_group_lm(
                     group_targets,
                     q_sol,
                     q_start,
@@ -165,7 +195,57 @@ class GeneralPositionIK:
                     pos_tol=pos_tol,
                     ori_tol=ori_tol,
                     max_restarts=restarts,
+                    diversity=diversity,
+                    max_candidates=max_cands,
                 )
+
+            # Auto-escalate to diverse SVD nullspace sampling if a validator rejects the fast primary solution.
+            if g_ok and validator is not None and not diversity:
+                q_probe = q_sol.copy()
+                q_probe[q_idx] = g_q[q_idx]
+                if not bool(validator(q_probe)):
+                    (
+                        d_q,
+                        d_iters,
+                        d_ok,
+                        d_pos,
+                        d_ori,
+                        d_msg,
+                        d_cands,
+                    ) = self._solve_group_lm(
+                        group_targets,
+                        q_sol,
+                        q_start,
+                        low,
+                        high,
+                        max_iter=max_iter,
+                        pos_tol=pos_tol,
+                        ori_tol=ori_tol,
+                        max_restarts=max(restarts, 6),
+                        diversity=True,
+                        max_candidates=max(max_cands, 8),
+                    )
+                    total_iters += d_iters
+                    if d_ok and d_cands:
+                        g_cands = d_cands
+                        g_q, g_pos, g_ori, g_msg = d_q, d_pos, d_ori, d_msg
+
+            if g_ok and validator is not None:
+                valid_cands = []
+                for cq, cpe, coe, cm in g_cands:
+                    q_test = q_sol.copy()
+                    q_test[q_idx] = cq[q_idx]
+                    if bool(validator(q_test)):
+                        valid_cands.append((cq, cpe, coe, cm))
+                        if not diversity:
+                            break
+                if valid_cands:
+                    g_cands = valid_cands
+                    g_q, g_pos, g_ori, _ = valid_cands[0]
+                else:
+                    g_ok = False
+                    g_cands = []
+                    g_msg = "all converged candidates rejected by validator"
 
             q_sol = g_q
             total_iters += g_iters
@@ -174,7 +254,36 @@ class GeneralPositionIK:
             if not g_ok:
                 all_converged = False
                 messages.append(f"{'+'.join(group_targets)}: {g_msg}")
+            else:
+                group_candidate_lists.append((q_idx, g_cands))
 
+        active_arr = np.array(sorted(set(active_indices_all)), dtype=int)
+        final_candidates: list[IKCandidate] = []
+        if all_converged and group_candidate_lists:
+            if len(group_candidate_lists) == 1:
+                _, single_cands = group_candidate_lists[0]
+                for cq, cpe, coe, _ in single_cands[:max_cands]:
+                    final_candidates.append(_make_candidate(cq, cpe, coe, active_arr))
+            else:
+                # Multi-group: include primary combined solution plus per-group variations up to max_cands.
+                final_candidates.append(_make_candidate(q_sol, pos_errors, ori_errors, active_arr))
+                for g_idx, g_cands in group_candidate_lists:
+                    for cq, cpe, coe, _ in g_cands[1:]:
+                        if len(final_candidates) >= max_cands:
+                            break
+                        q_merged = q_sol.copy()
+                        q_merged[g_idx] = cq[g_idx]
+                        pe_merged = dict(pos_errors)
+                        pe_merged.update(cpe)
+                        oe_merged = dict(ori_errors)
+                        oe_merged.update(coe)
+                        final_candidates.append(_make_candidate(q_merged, pe_merged, oe_merged, active_arr))
+
+        min_margin = (
+            final_candidates[0].min_limit_margin
+            if final_candidates
+            else self._limit_margin(q_sol, active_arr, self.kinematics.lower_limits, self.kinematics.upper_limits)
+        )
         elapsed = time.perf_counter() - t0
         result = IKResult(
             success=all_converged,
@@ -185,14 +294,17 @@ class GeneralPositionIK:
             iterations=total_iters,
             solve_time_s=elapsed,
             message="converged" if all_converged else "; ".join(messages),
+            min_limit_margin=min_margin,
+            candidates=tuple(final_candidates),
         )
         self.last_result = result
         logger.debug(
-            "IK solve (%s): success=%s time=%.2fms iters=%d max_pos=%.4fmm max_ori=%.4frad",
+            "IK solve (%s): success=%s time=%.2fms iters=%d cands=%d max_pos=%.4fmm max_ori=%.4frad",
             cfg.backend,
             result.success,
             elapsed * 1000.0,
             total_iters,
+            len(result.candidates),
             result.max_position_error * 1000.0,
             result.max_orientation_error,
         )
@@ -277,6 +389,216 @@ class GeneralPositionIK:
         j_mat = np.vstack(jac_blocks) if compute_jacobians else None
         return r_vec, j_mat, pos_errs, ori_errs, task_cost
 
+    @staticmethod
+    def _limit_margin(
+        q: np.ndarray,
+        q_indices: np.ndarray,
+        low: np.ndarray,
+        high: np.ndarray,
+    ) -> float:
+        if q_indices.size == 0:
+            return 0.0
+        q_sub = q[q_indices]
+        return float(np.min(np.minimum(q_sub - low[q_indices], high[q_indices] - q_sub)))
+
+    def _limit_repulsion_gradient(
+        self,
+        q_sub: np.ndarray,
+        low_sub: np.ndarray,
+        high_sub: np.ndarray,
+    ) -> np.ndarray:
+        zone = self.ik_config.limit_repulsion_zone_rad
+        if zone <= 0.0:
+            return np.zeros_like(q_sub)
+        d_lo = np.maximum(q_sub - low_sub, 1e-4)
+        d_hi = np.maximum(high_sub - q_sub, 1e-4)
+        rep = np.zeros_like(q_sub)
+        mask_lo = d_lo < zone
+        mask_hi = d_hi < zone
+        rep[mask_lo] += (zone - d_lo[mask_lo]) / np.maximum(d_lo[mask_lo], 0.03)
+        rep[mask_hi] -= (zone - d_hi[mask_hi]) / np.maximum(d_hi[mask_hi], 0.03)
+        return rep
+
+    def _polish_limit_margin(
+        self,
+        q_start: np.ndarray,
+        group_targets: Mapping[str, Pose],
+        q_indices: np.ndarray,
+        v_indices: np.ndarray,
+        low: np.ndarray,
+        high: np.ndarray,
+        *,
+        pos_tol: float,
+        ori_tol: float,
+        steps: int = 8,
+    ) -> tuple[np.ndarray, dict[str, float], dict[str, float]]:
+        cfg = self.ik_config
+        data = self.kinematics.get_data()
+        q = q_start.copy()
+        n = len(q_indices)
+        eye_n = np.eye(n, dtype=float)
+        low_sub = low[q_indices]
+        high_sub = high[q_indices]
+
+        _, _, best_pe, best_oe, _ = self._eval_group_errors(
+            q, group_targets, data, compute_jacobians=False, v_indices=v_indices
+        )
+        best_q = q.copy()
+        best_margin = self._limit_margin(q, q_indices, low, high)
+
+        def _within(pe: dict[str, float], oe: dict[str, float]) -> bool:
+            return (cfg.pos_weight == 0.0 or max(pe.values()) < pos_tol) and (
+                cfg.ori_weight == 0.0 or max(oe.values()) < ori_tol
+            )
+
+        for _ in range(steps):
+            if best_margin >= cfg.desired_limit_margin_rad + 0.05:
+                break
+            r_vec, j_mat, _, _, _ = self._eval_group_errors(
+                q, group_targets, data, compute_jacobians=True, v_indices=v_indices
+            )
+            assert j_mat is not None
+            if n <= j_mat.shape[0]:
+                break
+            jt_j = j_mat.T @ j_mat + 1e-5 * eye_n
+            try:
+                dq_corr = np.linalg.solve(jt_j, j_mat.T @ r_vec)
+                null_proj = eye_n - np.linalg.solve(jt_j, j_mat.T @ j_mat)
+            except np.linalg.LinAlgError:
+                break
+            q_sub = q[q_indices]
+            sec = 0.25 * self._limit_repulsion_gradient(q_sub, low_sub, high_sub) + 0.04 * (
+                0.5 * (low_sub + high_sub) - q_sub
+            )
+            dq_null = null_proj @ sec
+            n_norm = float(np.linalg.norm(dq_null))
+            if n_norm < 1e-5:
+                break
+            if n_norm > 0.14:
+                dq_null *= 0.14 / n_norm
+
+            improved = False
+            for alpha in (1.0, 0.5, 0.25):
+                q_try = q.copy()
+                q_try[q_indices] = np.clip(q_sub + dq_corr + alpha * dq_null, low_sub, high_sub)
+                r_c, j_c, _, _, _ = self._eval_group_errors(
+                    q_try, group_targets, data, compute_jacobians=True, v_indices=v_indices
+                )
+                assert j_c is not None
+                try:
+                    dq_snap = np.linalg.solve(j_c.T @ j_c + 1e-6 * eye_n, j_c.T @ r_c)
+                    q_try[q_indices] = np.clip(q_try[q_indices] + dq_snap, low_sub, high_sub)
+                except np.linalg.LinAlgError:
+                    pass
+                _, _, pe_c, oe_c, _ = self._eval_group_errors(
+                    q_try, group_targets, data, compute_jacobians=False, v_indices=v_indices
+                )
+                m_try = self._limit_margin(q_try, q_indices, low, high)
+                if _within(pe_c, oe_c) and m_try > best_margin + 1e-4:
+                    q = q_try
+                    best_q, best_pe, best_oe, best_margin = q_try.copy(), pe_c, oe_c, m_try
+                    improved = True
+                    break
+            if not improved:
+                break
+        return best_q, best_pe, best_oe
+
+    def _sample_nullspace_branches(
+        self,
+        q_base: np.ndarray,
+        group_targets: Mapping[str, Pose],
+        q_indices: np.ndarray,
+        v_indices: np.ndarray,
+        low: np.ndarray,
+        high: np.ndarray,
+        *,
+        pos_tol: float,
+        ori_tol: float,
+        step_rad: float = 0.16,
+        steps_per_dir: int = 8,
+    ) -> list[tuple[np.ndarray, dict[str, float], dict[str, float], float]]:
+        """Walk along the exact SVD nullspace manifold at constant target pose."""
+        cfg = self.ik_config
+        data = self.kinematics.get_data()
+        n = len(q_indices)
+        low_sub = low[q_indices]
+        high_sub = high[q_indices]
+        eye_n = np.eye(n, dtype=float)
+        samples: list[tuple[np.ndarray, dict[str, float], dict[str, float], float]] = []
+
+        _, j0, _, _, _ = self._eval_group_errors(
+            q_base, group_targets, data, compute_jacobians=True, v_indices=v_indices
+        )
+        assert j0 is not None
+        null_dim = n - j0.shape[0]
+        if null_dim <= 0:
+            return samples
+        try:
+            _, _, vt0 = np.linalg.svd(j0, full_matrices=True)
+        except np.linalg.LinAlgError:
+            return samples
+
+        def _within(pe: dict[str, float], oe: dict[str, float]) -> bool:
+            return (cfg.pos_weight == 0.0 or max(pe.values()) < pos_tol) and (
+                cfg.ori_weight == 0.0 or max(oe.values()) < ori_tol
+            )
+
+        basis_count = min(null_dim, 2)
+        for basis_idx in range(1, basis_count + 1):
+            v0 = vt0[-basis_idx]
+            for direction in (1.0, -1.0):
+                q_curr = q_base.copy()
+                v_prev = direction * v0
+                for _ in range(steps_per_dir):
+                    q_try = q_curr.copy()
+                    q_try[q_indices] = np.clip(q_curr[q_indices] + step_rad * v_prev, low_sub, high_sub)
+                    if float(np.linalg.norm(q_try[q_indices] - q_curr[q_indices])) < 1e-4:
+                        break
+                    snapped = False
+                    pe_c: dict[str, float] = {}
+                    oe_c: dict[str, float] = {}
+                    for _ in range(3):
+                        r_c, j_c, pe_c, oe_c, _ = self._eval_group_errors(
+                            q_try, group_targets, data, compute_jacobians=True, v_indices=v_indices
+                        )
+                        assert j_c is not None
+                        if _within(pe_c, oe_c):
+                            snapped = True
+                            break
+                        try:
+                            dq_snap = np.linalg.solve(j_c.T @ j_c + 1e-5 * eye_n, j_c.T @ r_c)
+                        except np.linalg.LinAlgError:
+                            break
+                        q_try[q_indices] = np.clip(q_try[q_indices] + dq_snap, low_sub, high_sub)
+                    if not snapped:
+                        _, _, pe_c, oe_c, _ = self._eval_group_errors(
+                            q_try, group_targets, data, compute_jacobians=False, v_indices=v_indices
+                        )
+                        snapped = _within(pe_c, oe_c)
+                    if not snapped or float(np.max(np.abs(q_try[q_indices] - q_curr[q_indices]))) < 0.02:
+                        break
+                    q_curr = q_try
+                    samples.append(
+                        (q_curr.copy(), pe_c, oe_c, self._limit_margin(q_curr, q_indices, low, high))
+                    )
+                    _, j_n, _, _, _ = self._eval_group_errors(
+                        q_curr, group_targets, data, compute_jacobians=True, v_indices=v_indices
+                    )
+                    assert j_n is not None
+                    try:
+                        _, _, vt_n = np.linalg.svd(j_n, full_matrices=True)
+                    except np.linalg.LinAlgError:
+                        break
+                    # Pick the new nullspace unit vector most aligned with v_prev.
+                    null_basis = vt_n[-null_dim:]
+                    proj = null_basis @ v_prev
+                    v_next = null_basis.T @ proj
+                    v_norm = float(np.linalg.norm(v_next))
+                    if v_norm < 1e-6:
+                        break
+                    v_prev = v_next / v_norm
+        return samples
+
     def _run_lm_attempt(
         self,
         group_targets: Mapping[str, Pose],
@@ -320,11 +642,12 @@ class GeneralPositionIK:
             jt_j = j_mat.T @ j_mat
             jt_r = j_mat.T @ r_vec
 
-            # Secondary posture + smoothness step projected into the task nullspace
-            # so redundant DOFs stay comfortable without biasing primary pose accuracy.
+            # Secondary posture + smoothness + limit-repulsion step projected into the task nullspace
+            # so redundant DOFs stay comfortable and away from bounds without biasing pose accuracy.
             sec_grad = (
                 cfg.posture_weight * (q_nom_sub - q[q_indices])
                 + cfg.smooth_weight * (q_anc_sub - q[q_indices])
+                + cfg.limit_repulsion_weight * self._limit_repulsion_gradient(q[q_indices], low_sub, high_sub)
             )
 
             accepted = False
@@ -353,7 +676,11 @@ class GeneralPositionIK:
 
                 # Compute nullspace-projected secondary motion (active only for redundant chains).
                 dq = dq_task
-                if (cfg.posture_weight > 0.0 or cfg.smooth_weight > 0.0) and n > j_mat.shape[0]:
+                if (
+                    cfg.posture_weight > 0.0
+                    or cfg.smooth_weight > 0.0
+                    or cfg.limit_repulsion_weight > 0.0
+                ) and n > j_mat.shape[0]:
                     try:
                         j_pinv_j = np.linalg.solve(h_mat, jt_j)
                         null_step = (eye_n - j_pinv_j) @ sec_grad
@@ -399,6 +726,21 @@ class GeneralPositionIK:
                 break
 
             if _within_tol(pos_errs, ori_errs):
+                if (
+                    cfg.desired_limit_margin_rad > 0.0
+                    and n > j_mat.shape[0]
+                    and self._limit_margin(q, q_indices, low, high) < cfg.desired_limit_margin_rad
+                ):
+                    q, pos_errs, ori_errs = self._polish_limit_margin(
+                        q,
+                        group_targets,
+                        q_indices,
+                        v_indices,
+                        low,
+                        high,
+                        pos_tol=pos_tol,
+                        ori_tol=ori_tol,
+                    )
                 return q, iters, True, pos_errs, ori_errs, cost
 
             r_vec, j_mat, pos_errs, ori_errs, cost = self._eval_group_errors(
@@ -420,12 +762,23 @@ class GeneralPositionIK:
         pos_tol: float,
         ori_tol: float,
         max_restarts: int,
-    ) -> tuple[np.ndarray, int, bool, dict[str, float], dict[str, float], str]:
+        diversity: bool = False,
+        max_candidates: int = 8,
+    ) -> tuple[
+        np.ndarray,
+        int,
+        bool,
+        dict[str, float],
+        dict[str, float],
+        str,
+        list[tuple[np.ndarray, dict[str, float], dict[str, float], float]],
+    ]:
         q_indices, v_indices = self._group_joint_indices(tuple(group_targets.keys()))
 
+        effective_restarts = max(max_restarts, 6) if diversity else max_restarts
         seeds: list[np.ndarray] = [q_base.copy()]
-        if max_restarts > 0:
-            # Deterministic restart seeds: nominal posture, limit midpoint, then seeded samples.
+        if effective_restarts > 0:
+            # Deterministic restart seeds: nominal posture, limit midpoint, then seeded interior samples.
             nom_seed = q_base.copy()
             nom_seed[q_indices] = np.clip(
                 self.kinematics.nominal_q[q_indices], low[q_indices], high[q_indices]
@@ -438,17 +791,18 @@ class GeneralPositionIK:
 
             rng = np.random.default_rng(42)
             span = high[q_indices] - low[q_indices]
-            for _ in range(max(0, max_restarts - 2)):
+            for _ in range(max(0, effective_restarts - 2)):
                 rnd = q_base.copy()
                 rnd[q_indices] = low[q_indices] + rng.uniform(0.15, 0.85, size=len(q_indices)) * span
                 seeds.append(rnd)
-            seeds = seeds[: max_restarts + 1]
+            seeds = seeds[: effective_restarts + 1]
 
         best_q = q_base.copy()
         best_pos: dict[str, float] = {}
         best_ori: dict[str, float] = {}
         best_cost = float("inf")
         total_iters = 0
+        converged_raw: list[tuple[np.ndarray, dict[str, float], dict[str, float], float]] = []
 
         for seed in seeds:
             q_cand, iters, ok, pe, oe, cost = self._run_lm_attempt(
@@ -467,7 +821,64 @@ class GeneralPositionIK:
             if cost < best_cost:
                 best_q, best_pos, best_ori, best_cost = q_cand, pe, oe, cost
             if ok:
-                return q_cand, total_iters, True, pe, oe, "converged"
+                margin = self._limit_margin(q_cand, q_indices, low, high)
+                converged_raw.append((q_cand, pe, oe, margin))
+                if not diversity and margin >= self.ik_config.desired_limit_margin_rad:
+                    return q_cand, total_iters, True, pe, oe, "converged", [(q_cand, pe, oe, margin)]
+
+        if diversity and converged_raw:
+            sweep_bases = [converged_raw[0][0]]
+            for cq, _, _, _ in converged_raw[1:]:
+                if float(np.max(np.abs(cq[q_indices] - sweep_bases[0][q_indices]))) >= 0.35:
+                    sweep_bases.append(cq)
+                    break
+            for base_q in sweep_bases:
+                converged_raw.extend(
+                    self._sample_nullspace_branches(
+                        base_q,
+                        group_targets,
+                        q_indices,
+                        v_indices,
+                        low,
+                        high,
+                        pos_tol=pos_tol,
+                        ori_tol=ori_tol,
+                    )
+                )
+
+        if converged_raw:
+            desired = self.ik_config.desired_limit_margin_rad
+
+            def _rank(item: tuple[np.ndarray, dict[str, float], dict[str, float], float]) -> tuple[int, float, float]:
+                cq, _, _, margin = item
+                delta = float(np.sum(np.abs(cq[q_indices] - q_anchor[q_indices])))
+                if margin >= desired:
+                    return (0, delta, -margin)
+                if margin >= 0.5 * desired:
+                    return (1, -margin, delta)
+                return (2, -margin, delta)
+
+            ranked = sorted(converged_raw, key=_rank)
+            unique: list[tuple[np.ndarray, dict[str, float], dict[str, float], float]] = []
+            for item in ranked:
+                cq = item[0]
+                if all(
+                    float(np.max(np.abs(cq[q_indices] - ex[0][q_indices]))) >= 0.12
+                    for ex in unique
+                ):
+                    unique.append(item)
+                if len(unique) >= max_candidates:
+                    break
+            best_cand = unique[0]
+            return (
+                best_cand[0],
+                total_iters,
+                True,
+                best_cand[1],
+                best_cand[2],
+                "converged",
+                unique,
+            )
 
         return (
             best_q,
@@ -479,6 +890,7 @@ class GeneralPositionIK:
                 f"did not meet tolerance (pos_err={max(best_pos.values(), default=0.0):.4g}m, "
                 f"ori_err={max(best_ori.values(), default=0.0):.4g}rad)"
             ),
+            [],
         )
 
     # ------------------------------------------------------------------
@@ -644,7 +1056,7 @@ class GeneralPositionIK:
     ) -> tuple[np.ndarray, int, bool, dict[str, float], dict[str, float], str]:
         if set(group_targets.keys()) != set(group):
             # Fall back to LM if caller only passed a subset of a coupled group.
-            return self._solve_group_lm(
+            g_q, g_iters, g_ok, g_pos, g_ori, g_msg, _ = self._solve_group_lm(
                 group_targets,
                 q_base,
                 q_base,
@@ -655,6 +1067,7 @@ class GeneralPositionIK:
                 ori_tol=ori_tol,
                 max_restarts=self.ik_config.max_restarts,
             )
+            return g_q, g_iters, g_ok, g_pos, g_ori, g_msg
 
         func = self._casadi_solvers[group]
         args: list[Any] = []

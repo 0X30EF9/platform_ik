@@ -295,6 +295,47 @@ class GeneralIKTests(unittest.TestCase):
         self.assertGreater(float(np.linalg.norm(hold_twist.linear_m_s)), 1e-4)
         self.assertGreater(float(np.linalg.norm(hold_twist.angular_rad_s)), 1e-4)
 
+    def test_nullspace_diversity_and_validator_recovery_on_redundant_arm(self):
+        cfg = leju_dual_arm_config(URDF_DIR / "biped_s45.urdf", use_urdf_tcp=True)
+        solver = GeneralPositionIK(cfg)
+
+        q_ref = solver.kinematics.nominal_q.copy()
+        l_idx = solver.kinematics.ee_q_indices["left"]
+        q_ref[l_idx] = np.array([-0.45, 0.25, 0.15, -1.25, 0.20, 0.10, 0.0])
+        target = solver.forward_kinematics(q_ref, ee_names=("left",))["left"]
+
+        # Diversity mode must return multiple distinct high-precision candidates across the 1-DOF nullspace.
+        div_res = solver.solve({"left": target}, q_init=q_ref, diversity=True, max_candidates=8)
+        self.assertTrue(div_res.success, div_res.message)
+        self.assertGreaterEqual(len(div_res.candidates), 3)
+        for cand in div_res.candidates:
+            self.assertLess(cand.max_position_error, 1e-4)
+            self.assertLess(cand.max_orientation_error, 1e-4)
+
+        # Simulate an external collision checker rejecting the primary solution's shoulder roll region:
+        # solve(..., validator=...) must automatically escalate to nullspace sampling and recover.
+        primary_q = solver.solve({"left": target}, q_init=q_ref).q
+        roll_idx = solver.kinematics.joint_q_indices["zarm_l2_joint"]
+        rejected_roll = float(primary_q[roll_idx])
+        seen: list[float] = []
+
+        def collision_validator(q_vec: np.ndarray) -> bool:
+            val = float(q_vec[roll_idx])
+            seen.append(val)
+            return abs(val - rejected_roll) >= 0.15
+
+        rec_res = solver.solve({"left": target}, q_init=q_ref, validator=collision_validator)
+        self.assertTrue(rec_res.success, rec_res.message)
+        self.assertGreaterEqual(len(seen), 2)
+        self.assertGreaterEqual(abs(float(rec_res.q[roll_idx]) - rejected_roll), 0.15)
+        self.assertLess(rec_res.max_position_error, 1e-4)
+        self.assertLess(rec_res.max_orientation_error, 1e-4)
+
+        # Impossible validator must fail explicitly rather than silently returning an invalid solution.
+        fail_res = solver.solve({"left": target}, q_init=q_ref, validator=lambda _q: False)
+        self.assertFalse(fail_res.success)
+        self.assertIn("validator", fail_res.message)
+
 
 if __name__ == "__main__":
     unittest.main()

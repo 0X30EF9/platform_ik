@@ -108,6 +108,9 @@ class PositionIKConfig:
     damping_min: float = 1e-6
     damping_init: float = 1e-3
     damping_max: float = 1e2
+    desired_limit_margin_rad: float = 0.10
+    limit_repulsion_zone_rad: float = 0.35
+    limit_repulsion_weight: float = 0.08
     use_so: bool = False
     cache_dir: Path | None = None
     jit: bool = False
@@ -129,6 +132,15 @@ class PositionIKConfig:
             not math.isfinite(self.max_step_rad) or self.max_step_rad <= 0.0
         ):
             raise ValueError("max_step_rad must be positive and finite")
+        if (
+            not math.isfinite(self.desired_limit_margin_rad)
+            or self.desired_limit_margin_rad < 0.0
+            or not math.isfinite(self.limit_repulsion_zone_rad)
+            or self.limit_repulsion_zone_rad < 0.0
+            or not math.isfinite(self.limit_repulsion_weight)
+            or self.limit_repulsion_weight < 0.0
+        ):
+            raise ValueError("limit margin/repulsion parameters must be finite and non-negative")
         if self.cache_dir is not None:
             object.__setattr__(self, "cache_dir", Path(self.cache_dir))
 

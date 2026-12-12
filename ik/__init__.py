@@ -15,6 +15,7 @@ from .config import (
 from .kinematics import RobotKinematics
 from .position_ik import GeneralPositionIK
 from .types import (
+    IKCandidate,
     IKResult,
     Pose,
     StraightLine,
@@ -37,6 +38,7 @@ __all__ = [
     "EndEffectorConfig",
     "GeneralPositionIK",
     "GeneralVelocityIK",
+    "IKCandidate",
     "IKResult",
     "LineTrackingConfig",
     "Pose",
