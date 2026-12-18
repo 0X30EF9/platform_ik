@@ -89,13 +89,15 @@ def jitter(t):
 
 
 class PairTracker:
-    """Accept a complete nominal IK pair atomically, then shape the PD input.
+    """Commit a complete nominal IK pair and shaped PD input atomically.
 
     The nominal seed is independent of the actuator command. Only the current
     IK pair, its history and pre-step encoder positions enter the compensator.
+    An optional checker reviews joint-linear segments from the measurement,
+    which need not coincide with the subsequent MuJoCo dynamics.
     """
 
-    def __init__(self, initial, limits, dt, compensated=True):
+    def __init__(self, initial, limits, dt, compensated=True, *, checker=None, torso4=BODY):
         self.lo, self.hi = limits.T
         self.nominal = initial.copy()
         self.command = initial.copy()
@@ -112,46 +114,86 @@ class PairTracker:
         self.feedback_limited = 0
         self.lead_limited = 0
         self.holds = 0
+        self.checker = checker
+        self.torso4 = None if torso4 is None else np.asarray(torso4, dtype=float).copy()
+        self.guard = dict(checks=0, nominal_rejections=0, command_rejections=0,
+                          hold_reviews=0, reasons={})
+
+    def _review(self, measured, target, stage):
+        from .guard import review_segment
+
+        decision = review_segment(self.checker, measured, target, self.torso4)
+        self.guard["checks"] += decision.checks
+        if stage == "hold":
+            self.guard["hold_reviews"] += 1
+            if not decision.accepted:
+                raise RuntimeError(f"Cannot safely hold previous command: {decision.reason}")
+        elif not decision.accepted:
+            self.guard[stage + "_rejections"] += 1
+            reasons = self.guard["reasons"]
+            reasons[decision.reason] = reasons.get(decision.reason, 0) + 1
+        return decision.accepted
+
+    def observe_physics(self, before, after):
+        """Audit the realised 2 ms simulation step, including overshoot."""
+        from .guard import review_segment
+
+        result = review_segment(self.checker, before, after, self.torso4)
+        if not result.accepted:
+            raise RuntimeError(f"Physics substep failed clearance review: {result.reason}")
+        self.guard["physics_segments"] = self.guard.get("physics_segments", 0) + 1
+        for group in ("arm_arm", "arm_torso"):
+            key = "sampled_" + group + "_min_mm"
+            self.guard[key] = min(self.guard.get(key, np.inf),
+                                  1000 * getattr(result.sampled_minima, group).distance_m)
+
+    def _hold(self, measured):
+        if self.checker is not None:
+            self._review(measured, self.command, "hold")
+        else:
+            # Retain the baseline fault recovery for unguarded comparisons.
+            self.history[:] = self.nominal
+            self.filtered = self.nominal
+            self.integral.fill(0)
+            self.request = self.command
+        self.holds += 1
+        # The held command actually moved zero this frame. A fault hold takes
+        # priority over the normal acceleration limit.
+        self.step.fill(0)
+        return self.command
 
     def update(self, pair, measured):
-        """Hold both exact previous commands on a failed arm or branch jump."""
+        """Hold both previous commands on rejection. Abort on an unverified guarded hold."""
         try:
-            values = np.asarray(pair, dtype=float)
             measured = np.asarray(measured, dtype=float)
+            values = np.asarray(pair, dtype=float)
         except (ValueError, TypeError, OverflowError):
             values = None
         if (values is None or values.shape != (2, 7) or not np.isfinite(values).all()
                 or np.any(values.ravel() < self.lo) or np.any(values.ravel() > self.hi)
                 or np.max(np.abs(values.ravel() - self.nominal)) > .15
                 or measured.shape != (14,) or not np.isfinite(measured).all()):
-            self.holds += 1
-            # A fault hold takes priority over the normal acceleration limit.
-            self.history[:] = self.nominal
-            self.filtered = self.nominal
-            self.integral.fill(0)
-            self.request = self.command
-            self.step.fill(0)
-            return self.command
-        self.nominal = values.ravel().copy()
+            return self._hold(measured)
+        nominal = values.ravel().copy()
+        if self.checker is not None and not self._review(measured, nominal, "nominal"):
+            return self._hold(measured)
         if not self.compensated:
-            self.command = self.nominal
+            self.nominal = self.command = nominal
             return self.command
 
-        self.history[1:] = self.history[:-1]
-        self.history[0] = self.nominal
-        filtered, displacement = _FIT @ self.history
+        # Stage the complete candidate before updating any controller history.
+        history = np.empty_like(self.history)
+        history[1:] = self.history[:-1]
+        history[0] = nominal
+        filtered, displacement = _FIT @ history
         raw_lead = self.lead_s * HZ * displacement
         lead = np.clip(raw_lead, -MAX_LEAD, MAX_LEAD)
         error = self.filtered - measured
-        self.filtered = filtered
         proposed = self.integral + .5 * error
         integral = np.clip(proposed, -MAX_FEEDBACK, MAX_FEEDBACK)
         feedback = np.clip(.5 * error + integral, -MAX_FEEDBACK, MAX_FEEDBACK)
-        self.feedback_limited += int(np.any(proposed != integral)
-                                     or np.any(.5 * error + integral != feedback))
-        offset = filtered - self.nominal + lead + feedback
-        self.lead_limited += int(np.any(raw_lead != lead) or np.any(np.abs(offset) > MAX_LEAD))
-        wanted = self.nominal + np.clip(offset, -MAX_LEAD, MAX_LEAD)
+        offset = filtered - nominal + lead + feedback
+        wanted = nominal + np.clip(offset, -MAX_LEAD, MAX_LEAD)
         vmax, change = MAX_SPEED / HZ, MAX_ACCEL / HZ**2
 
         # Follow the requested velocity. After limiting, allow only enough
@@ -163,11 +205,19 @@ class PairTracker:
 
         residual = self.request - self.command
         follow = wanted - self.request + np.sign(residual) * brake(np.abs(residual))
-        self.request = wanted
         step = np.clip(follow, self.step - change, self.step + change)
         speed_lo = np.maximum(-vmax, -brake(self.command - self.lo))
         speed_hi = np.minimum(vmax, brake(self.hi - self.command))
         command = np.clip(self.command + np.clip(step, speed_lo, speed_hi), self.lo, self.hi)
+        if self.checker is not None and not self._review(measured, command, "command"):
+            return self._hold(measured)
+        self.nominal = nominal
+        self.history = history
+        self.filtered = filtered
+        self.request = wanted
+        self.feedback_limited += int(np.any(proposed != integral)
+                                     or np.any(.5 * error + integral != feedback))
+        self.lead_limited += int(np.any(raw_lead != lead) or np.any(np.abs(offset) > MAX_LEAD))
         limited = np.abs(command - wanted) > 1e-12
         self.limited += int(limited.any())
         self.integral = np.where(limited, 0., integral)
@@ -176,7 +226,7 @@ class PairTracker:
         return command
 
 
-def _physics_frame(sim, command, steps, previous, goals, velocity_limits, metrics):
+def _physics_frame(sim, command, steps, previous, goals, velocity_limits, metrics, tracker):
     """Score all 2 ms samples against the segment between adjacent TCP goals."""
     fraction = np.arange(1, steps + 1) / steps
     start = previous[:, :3, :3]
@@ -188,7 +238,11 @@ def _physics_frame(sim, command, steps, previous, goals, velocity_limits, metric
         goals[:, :3, 3] - previous[:, :3, 3])
     actual = np.empty((steps, 2, 4, 4))
     for j in range(steps):
+        if tracker.checker is not None:
+            before = sim.data.qpos.copy()
         sim.step(command)
+        if tracker.checker is not None:
+            tracker.observe_physics(before, sim.data.qpos)
         actual[j] = [sim.pose(side) for side in SIDES]
         low, high = sim.model.jnt_range.T
         metrics["measured_margin"].append(min(np.min(sim.data.qpos - low), np.min(high - sim.data.qpos)))
@@ -213,7 +267,7 @@ def _stats(values):
 
 
 def run(refined=True, on_frame=None, *, compensated=None, trajectory=reference,
-        plant_kp_scale=1., initial=DEMO, pose_only=False):
+        plant_kp_scale=1., initial=DEMO, pose_only=False, checker=None):
     """Run six seconds from rest. run(False) retains the original baseline."""
     sim = Simulation()
     if plant_kp_scale != 1.:
@@ -230,7 +284,8 @@ def run(refined=True, on_frame=None, *, compensated=None, trajectory=reference,
     velocity_limits = np.concatenate([a.model.velocityLimit[a.arm_v_indices] for a in arms])
     body = dict(zip(TORSO, BODY))
     tracker = PairTracker(initial, sim.model.jnt_range, sim.dt,
-                          refined if compensated is None else compensated)
+                          refined if compensated is None else compensated,
+                          checker=checker, torso4=BODY)
     metrics = {k: [] for k in (
         "ik_mm", "tracking_mm", "tracking_mrad", "substep_tracking_mm",
         "substep_tracking_mrad", "command_step_rad", "command_speed_rad_s",
@@ -257,12 +312,13 @@ def run(refined=True, on_frame=None, *, compensated=None, trajectory=reference,
         metrics["ik_mm"].append(1000 * max(
             np.linalg.norm(goal[:3, 3] - arm.forward(q, body)[:3, 3])
             for arm, q, goal in zip(arms, np.split(tracker.nominal, 2), goals)))
-        _physics_frame(sim, command, nstep, previous_goals, goals, velocity_limits, metrics)
+        _physics_frame(sim, command, nstep, previous_goals, goals, velocity_limits, metrics, tracker)
         previous, last_step, previous_goals = command, step, goals
         if on_frame is not None and i % 4 == 0:
             on_frame(sim)
     margin = np.asarray(metrics.pop("measured_margin"))
     return {"frames": i, "pair_holds": tracker.holds, "limited_frames": tracker.limited,
+            **({"guard": tracker.guard} if checker is not None else {}),
             "min_measured_margin_rad": float(margin.min()),
             "physics_steps_below_0.05_rad": int(np.count_nonzero(margin < .05)),
             "feedback_limited_frames": tracker.feedback_limited,

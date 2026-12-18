@@ -8,3 +8,10 @@ build/
 dist/
 *.so
 *.c
+# Keep raw robot recordings out of the repository.
+*.db3
+*.db3-*
+*.mcap
+*.bag
+*.jsonl
+*.log

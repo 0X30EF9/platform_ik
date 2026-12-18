@@ -1,0 +1,474 @@
+{
+  "scope": "TY2 /arm/cmd_pos single-arm command replay only. No measured pose, synchronized feedback, execution, timing performance or tracking error.",
+  "input_sha256": "184fb8cb1dd544b1ec3a58ec316bc8fff15f173966f7a23f7b376bb661d8cc2d",
+  "urdf_sha256": "f5ee6e4cacac7cdd064bc381ac6e8684ed03e2f74ebcf5083970a37cbf48a8fa",
+  "original_version": "tianyi-lm-3.1.0",
+  "inputs": {
+    "frames": 14677,
+    "out_of_limits": 0,
+    "by_side": {
+      "left": {
+        "frames": 243,
+        "out_of_limits": 0,
+        "poses": 243,
+        "min_margin_rad": 0.2406094451738765,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 27.503955195369635,
+        "arm_torso_at_or_below_20_mm": 0,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {}
+      },
+      "right": {
+        "frames": 14434,
+        "out_of_limits": 0,
+        "poses": 14434,
+        "min_margin_rad": 0.10325651036148953,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 12.176041123208886,
+        "arm_torso_at_or_below_20_mm": 645,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {
+          "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 645
+        }
+      }
+    },
+    "excluded_adjacent_pairs": {
+      "arm_switch": 2,
+      "nonpositive_dt": 0,
+      "gap_over_100ms": 144,
+      "out_of_limits": 0
+    }
+  },
+  "method": "Adjacent rows only. Exclusions are disjoint in listed order. Same arm, 0 < dt <= 100 ms, both endpoints within URDF limits. No clipping. Seed is the previous recorded command for both methods. Goal is current command FK from base_footprint to the side TCP. Torso fixed at zero for a common model frame, no torso measurements. Changed means any axis differs.",
+  "scoring": "Independent URDF-chain FK within 1 mm and 0.005 rad, and URDF limits. Error and jump statistics use accepted poses. A step >0.15 rad on any axis indicates a possible branch jump. Small requests are within 25 mm and 0.10 rad. The IK test does not enforce clearance.",
+  "clearance": "ty2-upper-capsules-v1, sampled endpoints only, active arm against upper torso, excluding shoulder mount and socket. Uncalibrated geometry. Every finite in-limit candidate is checked regardless of FK error. Warnings are split by the previous recorded command's clearance. Target comparisons use the current recorded command.",
+  "arm_arm": "unavailable",
+  "new_warning_probe": {
+    "scope": "Exploratory, same development data, active arm vs torso only. Reproject null-space trials at new refined warnings. Require >20.5 mm at goal and >20 mm at 129 interpolated poses. No continuity between trials. Neither solver result nor any controller is modified.",
+    "attempted": 8,
+    "found": 8,
+    "min_endpoint_mm": 20.529685630549633,
+    "min_sampled_mm": 20.026584665661012,
+    "max_position_mm": 3.8625879637770527e-07,
+    "max_rotation_rad": 1.7484434182354257e-10,
+    "max_step_rad": 0.016978611305290436
+  },
+  "all": {
+    "pairs": 14530,
+    "changed_commands": 10248,
+    "small_requests": 14530,
+    "recorded_step_rad": {
+      "median": 0.007423520088195801,
+      "p95": 0.015075603127479553,
+      "max": 0.059225231409072876
+    },
+    "recorded_seeds": {
+      "poses": 14530,
+      "min_margin_rad": 0.10325651036148953,
+      "margin_below_0.05_rad": 0,
+      "arm_torso_min_mm": 12.176041123208886,
+      "arm_torso_at_or_below_20_mm": 636,
+      "arm_torso_overlap": 0,
+      "nearest_at_or_below_20_mm": {
+        "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 636
+      }
+    },
+    "recorded_targets": {
+      "poses": 14530,
+      "min_margin_rad": 0.10325651036148953,
+      "margin_below_0.05_rad": 0,
+      "arm_torso_min_mm": 12.176041123208886,
+      "arm_torso_at_or_below_20_mm": 636,
+      "arm_torso_overlap": 0,
+      "nearest_at_or_below_20_mm": {
+        "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 636
+      }
+    },
+    "original": {
+      "accepted": 14530,
+      "no_solution": 0,
+      "out_of_limits": 0,
+      "fk_rejected": 0,
+      "position_mm": {
+        "median": 0.014146536982063244,
+        "p95": 0.39889849710120684,
+        "max": 0.9992250520642397
+      },
+      "rotation_rad": {
+        "median": 1.9346565053169606e-05,
+        "p95": 0.0007027204133415012,
+        "max": 0.004994104212653674
+      },
+      "step_rad": {
+        "median": 0.008438346020515845,
+        "p95": 0.026603798642986433,
+        "max": 0.1674380282874074
+      },
+      "jumps": 28,
+      "small_accepted": 14530,
+      "small_jumps": 28,
+      "warning_seed_at_or_below_20_mm": 395,
+      "warning_seed_above_20_mm": 0,
+      "entered_20_mm_vs_target": 1,
+      "left_20_mm_vs_target": 242,
+      "poses": 14530,
+      "min_margin_rad": 0.10325651036148953,
+      "margin_below_0.05_rad": 0,
+      "arm_torso_min_mm": 12.176041123208886,
+      "arm_torso_at_or_below_20_mm": 395,
+      "arm_torso_overlap": 0,
+      "nearest_at_or_below_20_mm": {
+        "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 395
+      }
+    },
+    "refined": {
+      "accepted": 14530,
+      "no_solution": 0,
+      "out_of_limits": 0,
+      "fk_rejected": 0,
+      "position_mm": {
+        "median": 2.0582215334128916e-07,
+        "p95": 0.00013571900864129953,
+        "max": 0.0009994422279483769
+      },
+      "rotation_rad": {
+        "median": 2.847439561933998e-10,
+        "p95": 9.112642968470215e-08,
+        "max": 2.45645024307879e-06
+      },
+      "step_rad": {
+        "median": 0.00732229791535538,
+        "p95": 0.014980628312763132,
+        "max": 0.05756180539150141
+      },
+      "jumps": 0,
+      "small_accepted": 14530,
+      "small_jumps": 0,
+      "warning_seed_at_or_below_20_mm": 634,
+      "warning_seed_above_20_mm": 8,
+      "entered_20_mm_vs_target": 6,
+      "left_20_mm_vs_target": 0,
+      "poses": 14530,
+      "min_margin_rad": 0.1032563785796543,
+      "margin_below_0.05_rad": 0,
+      "arm_torso_min_mm": 12.174779484683595,
+      "arm_torso_at_or_below_20_mm": 642,
+      "arm_torso_overlap": 0,
+      "nearest_at_or_below_20_mm": {
+        "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 642
+      }
+    }
+  },
+  "changed_only": {
+    "pairs": 10248,
+    "changed_commands": 10248,
+    "small_requests": 10248,
+    "recorded_step_rad": {
+      "median": 0.011291801929473877,
+      "p95": 0.015110918879508972,
+      "max": 0.059225231409072876
+    },
+    "recorded_seeds": {
+      "poses": 10248,
+      "min_margin_rad": 0.10326342450028347,
+      "margin_below_0.05_rad": 0,
+      "arm_torso_min_mm": 12.176059784496623,
+      "arm_torso_at_or_below_20_mm": 343,
+      "arm_torso_overlap": 0,
+      "nearest_at_or_below_20_mm": {
+        "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 343
+      }
+    },
+    "recorded_targets": {
+      "poses": 10248,
+      "min_margin_rad": 0.10325651036148953,
+      "margin_below_0.05_rad": 0,
+      "arm_torso_min_mm": 12.176041123208886,
+      "arm_torso_at_or_below_20_mm": 343,
+      "arm_torso_overlap": 0,
+      "nearest_at_or_below_20_mm": {
+        "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 343
+      }
+    },
+    "original": {
+      "accepted": 10248,
+      "no_solution": 0,
+      "out_of_limits": 0,
+      "fk_rejected": 0,
+      "position_mm": {
+        "median": 0.024476365248108353,
+        "p95": 0.576221326195054,
+        "max": 0.9992250520642397
+      },
+      "rotation_rad": {
+        "median": 4.3593554501250066e-05,
+        "p95": 0.001367176319489487,
+        "max": 0.004994104212653674
+      },
+      "step_rad": {
+        "median": 0.0122130607409765,
+        "p95": 0.04937657889989904,
+        "max": 0.1674380282874074
+      },
+      "jumps": 28,
+      "small_accepted": 10248,
+      "small_jumps": 28,
+      "warning_seed_at_or_below_20_mm": 102,
+      "warning_seed_above_20_mm": 0,
+      "entered_20_mm_vs_target": 1,
+      "left_20_mm_vs_target": 242,
+      "poses": 10248,
+      "min_margin_rad": 0.10326342450028347,
+      "margin_below_0.05_rad": 0,
+      "arm_torso_min_mm": 12.176059784496623,
+      "arm_torso_at_or_below_20_mm": 102,
+      "arm_torso_overlap": 0,
+      "nearest_at_or_below_20_mm": {
+        "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 102
+      }
+    },
+    "refined": {
+      "accepted": 10248,
+      "no_solution": 0,
+      "out_of_limits": 0,
+      "fk_rejected": 0,
+      "position_mm": {
+        "median": 6.822933414727406e-07,
+        "p95": 0.0003200340524328825,
+        "max": 0.0009994422279483769
+      },
+      "rotation_rad": {
+        "median": 1.080280007867081e-09,
+        "p95": 2.0599856321227246e-07,
+        "max": 2.45645024307879e-06
+      },
+      "step_rad": {
+        "median": 0.011172274359539491,
+        "p95": 0.015064201122352627,
+        "max": 0.05756180539150141
+      },
+      "jumps": 0,
+      "small_accepted": 10248,
+      "small_jumps": 0,
+      "warning_seed_at_or_below_20_mm": 341,
+      "warning_seed_above_20_mm": 8,
+      "entered_20_mm_vs_target": 6,
+      "left_20_mm_vs_target": 0,
+      "poses": 10248,
+      "min_margin_rad": 0.1032563785796543,
+      "margin_below_0.05_rad": 0,
+      "arm_torso_min_mm": 12.174779484683595,
+      "arm_torso_at_or_below_20_mm": 349,
+      "arm_torso_overlap": 0,
+      "nearest_at_or_below_20_mm": {
+        "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 349
+      }
+    }
+  },
+  "by_side": {
+    "left": {
+      "pairs": 242,
+      "changed_commands": 175,
+      "small_requests": 242,
+      "recorded_step_rad": {
+        "median": 0.00788147747516632,
+        "p95": 0.015071004629135132,
+        "max": 0.015267252922058105
+      },
+      "recorded_seeds": {
+        "poses": 242,
+        "min_margin_rad": 0.2406094451738765,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 27.503955195369635,
+        "arm_torso_at_or_below_20_mm": 0,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {}
+      },
+      "recorded_targets": {
+        "poses": 242,
+        "min_margin_rad": 0.2406094451738765,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 27.503955195369635,
+        "arm_torso_at_or_below_20_mm": 0,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {}
+      },
+      "original": {
+        "accepted": 242,
+        "no_solution": 0,
+        "out_of_limits": 0,
+        "fk_rejected": 0,
+        "position_mm": {
+          "median": 0.04506620105038645,
+          "p95": 0.22947135200561,
+          "max": 0.9452753724618487
+        },
+        "rotation_rad": {
+          "median": 0.00020286021716290614,
+          "p95": 0.0023941058612111953,
+          "max": 0.004977501466730461
+        },
+        "step_rad": {
+          "median": 0.011594950452271824,
+          "p95": 0.02418943992771124,
+          "max": 0.02429482254852547
+        },
+        "jumps": 0,
+        "small_accepted": 242,
+        "small_jumps": 0,
+        "warning_seed_at_or_below_20_mm": 0,
+        "warning_seed_above_20_mm": 0,
+        "entered_20_mm_vs_target": 0,
+        "left_20_mm_vs_target": 0,
+        "poses": 242,
+        "min_margin_rad": 0.23805853519162812,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 27.503955195369635,
+        "arm_torso_at_or_below_20_mm": 0,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {}
+      },
+      "refined": {
+        "accepted": 242,
+        "no_solution": 0,
+        "out_of_limits": 0,
+        "fk_rejected": 0,
+        "position_mm": {
+          "median": 5.781686613585236e-07,
+          "p95": 0.00022698352569677904,
+          "max": 0.0009914514145407595
+        },
+        "rotation_rad": {
+          "median": 7.393824631636581e-10,
+          "p95": 2.181801357918193e-07,
+          "max": 2.0360689656185063e-06
+        },
+        "step_rad": {
+          "median": 0.007883633369355075,
+          "p95": 0.01506608985115605,
+          "max": 0.015262569708164975
+        },
+        "jumps": 0,
+        "small_accepted": 242,
+        "small_jumps": 0,
+        "warning_seed_at_or_below_20_mm": 0,
+        "warning_seed_above_20_mm": 0,
+        "entered_20_mm_vs_target": 0,
+        "left_20_mm_vs_target": 0,
+        "poses": 242,
+        "min_margin_rad": 0.2406094451738765,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 27.50355881599431,
+        "arm_torso_at_or_below_20_mm": 0,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {}
+      }
+    },
+    "right": {
+      "pairs": 14288,
+      "changed_commands": 10073,
+      "small_requests": 14288,
+      "recorded_step_rad": {
+        "median": 0.007415801286697388,
+        "p95": 0.015075621008872987,
+        "max": 0.059225231409072876
+      },
+      "recorded_seeds": {
+        "poses": 14288,
+        "min_margin_rad": 0.10325651036148953,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 12.176041123208886,
+        "arm_torso_at_or_below_20_mm": 636,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {
+          "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 636
+        }
+      },
+      "recorded_targets": {
+        "poses": 14288,
+        "min_margin_rad": 0.10325651036148953,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 12.176041123208886,
+        "arm_torso_at_or_below_20_mm": 636,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {
+          "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 636
+        }
+      },
+      "original": {
+        "accepted": 14288,
+        "no_solution": 0,
+        "out_of_limits": 0,
+        "fk_rejected": 0,
+        "position_mm": {
+          "median": 0.013913775457899333,
+          "p95": 0.404848121738722,
+          "max": 0.9992250520642397
+        },
+        "rotation_rad": {
+          "median": 1.894730332923384e-05,
+          "p95": 0.0006878254109820142,
+          "max": 0.004994104212653674
+        },
+        "step_rad": {
+          "median": 0.008391823054025194,
+          "p95": 0.026880030590641632,
+          "max": 0.1674380282874074
+        },
+        "jumps": 28,
+        "small_accepted": 14288,
+        "small_jumps": 28,
+        "warning_seed_at_or_below_20_mm": 395,
+        "warning_seed_above_20_mm": 0,
+        "entered_20_mm_vs_target": 1,
+        "left_20_mm_vs_target": 242,
+        "poses": 14288,
+        "min_margin_rad": 0.10325651036148953,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 12.176041123208886,
+        "arm_torso_at_or_below_20_mm": 395,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {
+          "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 395
+        }
+      },
+      "refined": {
+        "accepted": 14288,
+        "no_solution": 0,
+        "out_of_limits": 0,
+        "fk_rejected": 0,
+        "position_mm": {
+          "median": 2.0411576470605254e-07,
+          "p95": 0.0001338183112064448,
+          "max": 0.0009994422279483769
+        },
+        "rotation_rad": {
+          "median": 2.8009074058631456e-10,
+          "p95": 9.013207718093229e-08,
+          "max": 2.45645024307879e-06
+        },
+        "step_rad": {
+          "median": 0.007315293980322983,
+          "p95": 0.014979902671558987,
+          "max": 0.05756180539150141
+        },
+        "jumps": 0,
+        "small_accepted": 14288,
+        "small_jumps": 0,
+        "warning_seed_at_or_below_20_mm": 634,
+        "warning_seed_above_20_mm": 8,
+        "entered_20_mm_vs_target": 6,
+        "left_20_mm_vs_target": 0,
+        "poses": 14288,
+        "min_margin_rad": 0.1032563785796543,
+        "margin_below_0.05_rad": 0,
+        "arm_torso_min_mm": 12.174779484683595,
+        "arm_torso_at_or_below_20_mm": 642,
+        "arm_torso_overlap": 0,
+        "nearest_at_or_below_20_mm": {
+          "shoulder_yaw_r_link/upper / waist_yaw_link/shoulders": 642
+        }
+      }
+    }
+  }
+}

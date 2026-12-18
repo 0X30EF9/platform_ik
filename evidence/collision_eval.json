@@ -1,0 +1,268 @@
+{
+  "scope": "Synthetic offline checks of approximate upper-body capsules only. No physical geometry validation or evidence of hardware safety.",
+  "model": "ty2-upper-capsules-v1",
+  "urdf_sha256": "f5ee6e4cacac7cdd064bc381ac6e8684ed03e2f74ebcf5083970a37cbf48a8fa",
+  "versions": {
+    "numpy": "2.3.5",
+    "scipy": "1.18.1",
+    "pinocchio": "4.0.0",
+    "coal": "3.0.3"
+  },
+  "pose_audit": {
+    "seed": 19472,
+    "poses_uniform_inside_urdf_limits": 5000,
+    "method": "Shared capsule definitions and pair list. XML FK + NumPy segment distances compared with Pinocchio + Coal for every pair and both reported minima.",
+    "pair_comparisons": 965000,
+    "max_pair_error_m": 7.87148124459236e-13,
+    "max_minimum_error_m": 1.549316230864406e-13,
+    "overlap_disagreements": 0,
+    "clearance_disagreements": 0
+  },
+  "counterexamples": {
+    "arm_arm_half": {
+      "start_rad": [
+        -1.9700000000000002,
+        0.0,
+        -1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0,
+        -1.17,
+        0.0,
+        1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "end_rad": [
+        -1.17,
+        0.0,
+        -1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0,
+        -1.9700000000000002,
+        0.0,
+        1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fraction_to_arm_arm_and_arm_torso_m": {
+        "0.0": [
+          0.10092703914645454,
+          0.025842929460645814
+        ],
+        "0.25": [
+          -0.015792212860646596,
+          0.026164097348019943
+        ],
+        "0.5": [
+          -0.086,
+          0.026498055474972387
+        ],
+        "1.0": [
+          0.10092971959924571,
+          0.025842929460645814
+        ]
+      },
+      "accepted": false,
+      "reason": "arm_arm_overlap",
+      "checks": 3
+    },
+    "arm_arm_quarter": {
+      "start_rad": [
+        -1.87,
+        0.0,
+        -1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0,
+        -1.27,
+        0.0,
+        1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "end_rad": [
+        -0.6700000000000002,
+        0.0,
+        -1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0,
+        -2.4699999999999998,
+        0.0,
+        1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fraction_to_arm_arm_and_arm_torso_m": {
+        "0.0": [
+          0.043148254368269995,
+          0.026001091423970252
+        ],
+        "0.25": [
+          -0.086,
+          0.026498055474972387
+        ],
+        "0.5": [
+          0.043148209314913116,
+          0.026001091423970252
+        ],
+        "1.0": [
+          0.16277999999999998,
+          0.02517813530662827
+        ]
+      },
+      "accepted": false,
+      "reason": "arm_arm_overlap",
+      "checks": 4
+    },
+    "arm_torso_quarter": {
+      "start_rad": [
+        -0.6,
+        0.0,
+        -1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.18,
+        0.0,
+        -1.3,
+        0.0,
+        -0.13,
+        0.18
+      ],
+      "end_rad": [
+        1.8,
+        0.0,
+        -1.57,
+        -1.57,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.18,
+        0.0,
+        -1.3,
+        0.0,
+        -0.13,
+        0.18
+      ],
+      "fraction_to_arm_arm_and_arm_torso_m": {
+        "0.0": [
+          0.16277999999999998,
+          0.025107888079475088
+        ],
+        "0.25": [
+          0.16277999999999998,
+          -0.12404303280028085
+        ],
+        "0.5": [
+          0.16277999999999998,
+          0.025107888079475088
+        ],
+        "1.0": [
+          0.16277999999999998,
+          0.026880594187410595
+        ]
+      },
+      "accepted": false,
+      "reason": "arm_torso_overlap",
+      "checks": 4
+    }
+  },
+  "path_audit": {
+    "seed": 2477,
+    "input_sha256": "39fe54937f1182395b261270e5af6da93a2e07d766442f305483448e74bb6598",
+    "sampling": "Joint-linear paths, both endpoints included, common torso frame. Dense checks can miss between-sample violations. Unresolved paths are rejected.",
+    "local": "Uniform start, independent per-axis perturbations within +/-0.12 rad, clipped.",
+    "independent": "Two uniform endpoints conditioned on both exceeding the clearance.",
+    "perturbed_crossings": "Alternate the two quarter-path examples with independent +/-0.06 rad endpoint noise, clipped, retaining clear endpoints.",
+    "grid_samples_per_path": 1025,
+    "clearance_m": 0.02,
+    "review_budget": 256,
+    "lowest_sampled_clearance_on_accepted_paths_m": 0.021401161506408167,
+    "groups": {
+      "local": {
+        "paths": 128,
+        "accepted": 108,
+        "unresolved": 0,
+        "sampled_overlap": 2,
+        "sampled_clearance_violation": 20,
+        "clear_endpoints_but_sampled_violation": 0,
+        "clear_endpoints_but_sampled_overlap": 0,
+        "accepted_with_sampled_violation": 0,
+        "rejected_despite_clear_samples": 0,
+        "reasons": {
+          "arm_torso_margin": 18,
+          "clear": 108,
+          "arm_torso_overlap": 2
+        },
+        "max_checks": 62,
+        "median_checks": 3.0
+      },
+      "independent": {
+        "paths": 128,
+        "accepted": 121,
+        "unresolved": 3,
+        "sampled_overlap": 3,
+        "sampled_clearance_violation": 4,
+        "clear_endpoints_but_sampled_violation": 4,
+        "clear_endpoints_but_sampled_overlap": 3,
+        "accepted_with_sampled_violation": 0,
+        "rejected_despite_clear_samples": 3,
+        "reasons": {
+          "clear": 121,
+          "unresolved": 3,
+          "arm_torso_overlap": 3,
+          "arm_torso_margin": 1
+        },
+        "max_checks": 256,
+        "median_checks": 69.0
+      },
+      "perturbed_crossings": {
+        "paths": 64,
+        "accepted": 0,
+        "unresolved": 0,
+        "sampled_overlap": 64,
+        "sampled_clearance_violation": 64,
+        "clear_endpoints_but_sampled_violation": 64,
+        "clear_endpoints_but_sampled_overlap": 64,
+        "accepted_with_sampled_violation": 0,
+        "rejected_despite_clear_samples": 0,
+        "reasons": {
+          "arm_arm_overlap": 31,
+          "arm_torso_overlap": 32,
+          "arm_arm_margin": 1
+        },
+        "max_checks": 4,
+        "median_checks": 4.0
+      }
+    },
+    "totals": {
+      "paths": 320,
+      "accepted": 229,
+      "unresolved": 3,
+      "sampled_overlap": 69,
+      "sampled_clearance_violation": 88,
+      "clear_endpoints_but_sampled_violation": 68,
+      "clear_endpoints_but_sampled_overlap": 67,
+      "accepted_with_sampled_violation": 0,
+      "rejected_despite_clear_samples": 3
+    }
+  }
+}

@@ -9,13 +9,21 @@
 | [codex/ubtech-tianyi](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tianyi) | 优必选天轶 TY2 能力框架与仿真 |
 | [codex/ubtech-tiangong](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tiangong) | 优必选天工 2 Pro 遥操作 |
 
+## 自碰撞与只读影子验证
+
+打开[两个路径反例](evidence/clearance.html)，拖动滑块查看双臂交叉以及手臂与腰部重叠。详见[实测对照、数据范围与复现命令](evidence/SHADOW.md)。
+
+- [碰撞检查器](ik/tianyi/collision.py)和[路径检查](ik/tianyi/guard.py)覆盖双臂及上躯干。MuJoCo 跟踪可显式启用检查，默认基线不变。胶囊和 20 mm 预警线均未做硬件标定。
+- [影子程序](ik/tianyi/shadow.py)接收闭合录包或已有的只读遥测镜像。本次用历史静态保持反馈复核了 4,758 帧双臂候选。实时状态桥不可达，未下发运动指令。
+- [单臂动态回放](ik/tianyi/command_replay.py)发现新版消除了样本中的小步突跳，但右臂靠近肩部的候选更多。该批目标缺少同步反馈，仅供数值测试。
+
 ## 数据约定
 
 基座为 `base_footprint`。目标为 `left_tcp_link` 或 `right_tcp_link` 的 4×4 齐次矩阵，平移用米，角度用弧度。每次求解一侧 7 轴。躯干四轴按 `first_leg_pitch_joint`、`second_leg_pitch_joint`、`waist_pitch_joint`、`waist_yaw_joint` 排列，固定为当帧测量值。精修版拒绝越界输入。掌心和 TCP 有固定偏置，禁止把掌心目标直接作为 TCP 目标。
 
 - [原始求解器](ik/tianyi/tianxing_ik.py) 为 `tianyi-lm-3.1.0`，保留原始 URDF 和仅回环的数值服务脚本。[来源摘要](ik/tianyi/upstream.json) 记录文件哈希。测试和仿真不启动该服务。
 - [精修入口](ik/tianyi/refine.py) 使用原版的解析雅可比、小步有界求精和独立 URDF 链复核。目标相距不超过 25 mm 且旋转差不超过 0.10 rad 时，拒绝任何超过 0.15 rad 的单轴跳变。无合格解时返回 `None`。大范围求解保留多初值回退，需另外规划路径。
-- [MuJoCo 仿真](ik/tianyi/sim.py) 取自原始关节、惯量、限位。使用近似几何、合成 PD 增益和理想重力补偿。头部置零，躯干固定。未模拟碰撞、接触、手部负载或实际控制器。
+- [MuJoCo 仿真](ik/tianyi/sim.py) 取自原始关节、惯量、限位。使用近似几何、合成 PD 增益和理想重力补偿。头部置零，躯干固定。跟踪程序可独立检查几何间隙，未模拟碰撞响应、接触力、手部负载或实际控制器。
 
 ## 本地复现
 
@@ -98,7 +106,7 @@ Mink 1.1.0 与 Pink 4.4.0 是微分 IK，此处迭代到单点目标。两者同
 
 ## 与开源实现相比尚缺什么
 
-1. **显式碰撞和任务约束。** 本轮天轶只做运动学范围和姿态检查，左右臂独立求解后同步接受。Mink 支持几何体间碰撞规避和速度约束，Pink 支持自碰撞屏障。当前 TY2 外壳几何仅用于显示，下一步应先校验碰撞几何，再加入双臂与躯干距离约束。[Mink 上游](https://github.com/kevinzakka/mink) · [Pink 屏障](https://stephane-caron.github.io/pink/barriers.html)
+1. **求解过程中的碰撞约束。** 天轶已有独立的双臂及臂躯干路径检查。左右臂仍独立求解，几何未经实测标定，尚未在联合求解时主动避碰。Mink 支持几何体间碰撞规避和速度约束，Pink 支持自碰撞屏障。[Mink 上游](https://github.com/kevinzakka/mink) · [Pink 屏障](https://stephane-caron.github.io/pink/barriers.html)
 2. **求解耗时的上界。** 本机 Mink 多初值 P95 更短。天轶仍按顺序重试，缺乏按控制周期截止的机制。TRAC-IK 的并发求解与超时机制可作设计参考。[MoveIt 的 TRAC-IK 文档](https://moveit.picknik.ai/main/doc/how_to_guides/trac_ik/trac_ik_tutorial.html)
 3. **整条轨迹的优化。** 当前补偿器只使用历史采样，无法预判前方障碍。cuRobo 能并行优化多条候选轨迹，并同时考虑碰撞与平滑度。此处只核对了 TRAC-IK 和 cuRobo 的上游资料，未做 TY2 数值跑分。[cuRobo 运动规划](https://nvlabs.github.io/curobo/latest/getting-started/motion_planning.html)
 
