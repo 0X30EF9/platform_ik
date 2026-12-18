@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [codex/leju]
   pull_request:
-    branches: [main]
+    branches: [codex/leju]
   workflow_dispatch:
 
 jobs:

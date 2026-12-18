@@ -2,7 +2,7 @@ name: Docker
 
 on:
   push:
-    branches: [main]
+    branches: [codex/leju]
     paths:
       - "docker/**"
       - ".devcontainer/**"
@@ -10,7 +10,7 @@ on:
       - "pyproject.toml"
       - ".github/workflows/docker.yml"
   pull_request:
-    branches: [main]
+    branches: [codex/leju]
     paths:
       - "docker/**"
       - ".devcontainer/**"
