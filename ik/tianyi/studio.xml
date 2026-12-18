@@ -1,0 +1,36 @@
+<mujoco model="Tianxing TY2">
+  <compiler angle="radian" eulerseq="XYZ" inertiafromgeom="false"/>
+  <option timestep=".002" integrator="implicitfast"/>
+  <default>
+    <geom conaffinity="0" contype="0" mass="0"/>
+  </default>
+  <visual>
+    <global offwidth="1600" offheight="1200" fovy="31" azimuth="162" elevation="-21"/>
+    <quality shadowsize="4096" offsamples="4" numslices="48" numstacks="28"/>
+    <headlight ambient=".38 .39 .41" diffuse=".285 .295 .32" specular=".22 .24 .26"/>
+    <map shadowscale="1" shadowclip="2.0"/>
+  </visual>
+  <asset>
+    <texture name="grid" builtin="checker" type="2d" width="512" height="512"
+             rgb1=".113 .151 .211" rgb2=".117 .155 .217" mark="edge" markrgb=".23 .28 .36"/>
+    <material name="floor" texture="grid" texrepeat="3.33333 3.33333" texuniform="true"
+              specular=".1" shininess=".4"/>
+    <material name="pearl" rgba=".75 .80 .85 1" specular=".3" shininess=".6"/>
+    <material name="alloy" rgba=".37 .45 .53 1" specular=".65" shininess=".5"/>
+    <material name="slate" rgba=".109 .149 .201 1" specular=".48" shininess=".48"/>
+    <material name="rubber" rgba=".047 .068 .101 1" specular=".12" shininess=".22"/>
+    <material name="glass" rgba=".018 .052 .098 1" specular=".82" shininess=".62"/>
+    <material name="left" rgba=".03 .79 .87 1" specular=".35" emission=".27"/>
+    <material name="right" rgba="1 .43 .10 1" specular=".35" emission=".23"/>
+  </asset>
+  <worldbody>
+    <geom name="ground" type="plane" size="0 0 .1" material="floor"/>
+    <light pos="1.65 -.56 3.8" dir="-1.65 .56 -3.1" diffuse=".49 .47 .44"
+           specular=".52 .5 .46" cutoff="21" exponent="5"/>
+    <light pos="-.8 1.4 2.4" dir=".8 -1.4 -1.6" diffuse=".33 .41 .5"
+           specular=".51 .68 .87" castshadow="false" cutoff="55"/>
+    <camera name="overview" mode="fixed" pos="2.67 -.86 1.765"
+            xyaxes=".309017 .951057 0 -.340831 .110743 .93358" fovy="32"/>
+  </worldbody>
+  <actuator/>
+</mujoco>

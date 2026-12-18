@@ -1,0 +1,18 @@
+name: platform-ik-tianyi
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pinocchio=4.0.0
+  - numpy=2.3
+  - scipy
+  - libblas=*=*openblas
+  - pip
+  - pip:
+      - mujoco==3.3.7
+      - pillow>=10
+variables:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"

@@ -1,0 +1,8 @@
+{
+  "origin": "jushi/local_ik",
+  "sha256": {
+    "tianxing_ik.py": "da5be2dcfa6f1fa1eee3dd3440ad053a11f66ba37ce7fb4384c53dcdc65b8cfa",
+    "tianxing.urdf": "f5ee6e4cacac7cdd064bc381ac6e8684ed03e2f74ebcf5083970a37cbf48a8fa",
+    "tianxing_ik_service.py": "bcc23e41469f93a672e564dac3dcea037f89ab8fd1152e144a85d20a5f0a8f8f"
+  }
+}
