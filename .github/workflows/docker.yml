@@ -2,7 +2,7 @@ name: Docker
 
 on:
   push:
-    branches: [main]
+    branches: [codex/ubtech-tianyi]
     paths:
       - "docker/**"
       - ".devcontainer/**"
@@ -10,7 +10,7 @@ on:
       - "pyproject.toml"
       - ".github/workflows/docker.yml"
   pull_request:
-    branches: [main]
+    branches: [codex/ubtech-tianyi]
     paths:
       - "docker/**"
       - ".devcontainer/**"
@@ -36,7 +36,9 @@ jobs:
           docker build \
             --build-arg USER_ID=$(id -u) \
             --build-arg GROUP_ID=$(id -g) \
+            --build-arg INSTALL_SIM=1 \
             -t platform-ik:ci \
             -f docker/Dockerfile .
-          docker run --rm -v "$PWD:/workspaces/platform_ik" -w /workspaces/platform_ik \
+          docker run --rm -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e MKL_NUM_THREADS=1 \
+            -v "$PWD:/workspaces/platform_ik" -w /workspaces/platform_ik \
             platform-ik:ci pytest -v
