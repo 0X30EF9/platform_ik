@@ -1,0 +1,14 @@
+{
+  "origin": "dzy/ik_update",
+  "sha256_original": {
+    "tiangong_ik.py": "bc459ca00166e5be219206a553c16f639bd03cb49494fb14bf8ae81f3b398433",
+    "tienkung2_pro/urdf/tiangong2.0_pro.urdf": "0892abfb22932d751f45543ea5a6d5ce35b98828b64ab8e5bb3f87fbf744cee6",
+    "teleop_ik_types.py": "39ec4b8fe7be23150a8b867b0d8e8ef9134848272440188295f5869d6ca63468",
+    "teleop_ik_core.py": "6574b98e9be11282c2d1d04a138efdb5bf3f8cddb993fa4234b1250775b6906c",
+    "teleop_ik_ubtech_casadi.py": "e261d8fdddcdcb9082cdb9122e45097bddc9bbf6900e9701819ad960e1eed9a0"
+  },
+  "changes": {
+    "teleop_ik_core.py": "Keep apply_joint_safety and clip_to_limits only. Other model-specific code remains in the local snapshot.",
+    "teleop_ik_ubtech_casadi.py": "Use package-local URDF and a meshless Python IPOPT solver in place of the server shared library."
+  }
+}

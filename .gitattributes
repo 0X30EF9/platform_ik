@@ -1,0 +1,2 @@
+ik/tiangong/*.py text eol=lf
+ik/tiangong/**/*.urdf text eol=lf

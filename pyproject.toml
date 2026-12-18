@@ -16,9 +16,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+teleop = ["casadi==3.7.2"]
 casadi = ["casadi>=3.6"]
 ros = ["roslibpy>=1.6"]
 dev = ["pytest>=7.4"]
 
 [tool.setuptools.packages.find]
 include = ["ik*"]
+
+[tool.setuptools.package-data]
+"ik.tiangong" = ["tienkung2_pro/urdf/*.urdf", "upstream.json"]

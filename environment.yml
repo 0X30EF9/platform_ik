@@ -1,0 +1,17 @@
+name: platform-ik-tiangong
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pinocchio=4.0.0
+  - numpy=2.3
+  - scipy
+  - libblas=*=*openblas
+  - pip
+  - casadi=3.7.2
+  - ipopt
+variables:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"

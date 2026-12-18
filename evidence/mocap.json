@@ -1,0 +1,177 @@
+{
+  "capture_sha256": "07c20b5d8ea3c3e3805d5d133f63d2d728762102383dd78652d08f3e4cf7371a",
+  "rows": 1118,
+  "duration_s": 11.369,
+  "selection": "Full capture and overlapping 256-step window of maximum summed wrist path.",
+  "mapping": "Wrist XYZ and hand WXYZ relative to segment start, aligned axes and synthetic robot start.",
+  "scope": "Offline IK on consecutive CSV rows, no live pacing, calibration, control loop or hardware.",
+  "scoring": "Worse TCP each frame, holds included, same thresholds as synthetic tests.",
+  "max_step_rad": 0.06,
+  "position_tol_m": 0.001,
+  "orientation_tol_rad": 0.01,
+  "cases": {
+    "full": {
+      "reference_row_zero_based": 0,
+      "duration_s": 11.369,
+      "position_gain": 0.35,
+      "rotation_gain": 0.25,
+      "original": {
+        "frames": 1117,
+        "holds": 0,
+        "reasons": {
+          "candidate": 1117
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 1116,
+          "Invalid_Number_Detected": 1
+        },
+        "failed_ipopt_steps_one_based": [
+          85
+        ],
+        "tcp_pass": 1117,
+        "tcp_and_bounds_pass": 1117,
+        "tcp_bounds_and_ipopt_pass": 1116,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 0.01492606621299166,
+          "p95": 0.035433751458322886,
+          "max": 0.09938643988379918
+        },
+        "orientation_rad": {
+          "median": 1.499456245348213e-05,
+          "p95": 3.35152045980144e-05,
+          "max": 6.096111253524844e-05
+        },
+        "max_joint_step_rad": {
+          "median": 0.0015086353502731242,
+          "p95": 0.010809737066348508,
+          "max": 0.025869196693296792
+        },
+        "solve_ms": {
+          "median": 1.5662,
+          "p95": 1.9086800000000002,
+          "max": 2.6248
+        },
+        "solve_hz": 622.7862721848095
+      },
+      "refined": {
+        "frames": 1117,
+        "holds": 0,
+        "reasons": {
+          "ok": 1117
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 1117
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 1117,
+        "tcp_and_bounds_pass": 1117,
+        "tcp_bounds_and_ipopt_pass": 1117,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 1.2779600858518144e-05,
+          "p95": 4.593280379190389e-05,
+          "max": 8.643585904609493e-05
+        },
+        "orientation_rad": {
+          "median": 2.7400277414525553e-08,
+          "p95": 8.003583149231148e-08,
+          "max": 1.5299072021315858e-07
+        },
+        "max_joint_step_rad": {
+          "median": 0.0015199256267752204,
+          "p95": 0.01090903367337355,
+          "max": 0.025986841310406406
+        },
+        "solve_ms": {
+          "median": 1.6724,
+          "p95": 1.98164,
+          "max": 2.6843
+        },
+        "solve_hz": 584.0400723644996
+      }
+    },
+    "active": {
+      "reference_row_zero_based": 861,
+      "duration_s": 2.6029999999999998,
+      "position_gain": 0.35,
+      "rotation_gain": 0.25,
+      "original": {
+        "frames": 256,
+        "holds": 0,
+        "reasons": {
+          "candidate": 256
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 256
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 256,
+        "tcp_and_bounds_pass": 256,
+        "tcp_bounds_and_ipopt_pass": 256,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 0.02676689580122098,
+          "p95": 0.06549577034195006,
+          "max": 0.10840211012282981
+        },
+        "orientation_rad": {
+          "median": 2.4837701345471194e-05,
+          "p95": 4.812799622178844e-05,
+          "max": 6.458353810618396e-05
+        },
+        "max_joint_step_rad": {
+          "median": 0.0068755000292839985,
+          "p95": 0.017493690300622755,
+          "max": 0.025841891496471647
+        },
+        "solve_ms": {
+          "median": 1.5483,
+          "p95": 1.854725,
+          "max": 2.1319
+        },
+        "solve_hz": 628.0218953946124
+      },
+      "refined": {
+        "frames": 256,
+        "holds": 0,
+        "reasons": {
+          "ok": 256
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 256
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 256,
+        "tcp_and_bounds_pass": 256,
+        "tcp_bounds_and_ipopt_pass": 256,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 1.9216519128951957e-05,
+          "p95": 6.247705615781488e-05,
+          "max": 8.120387575436097e-05
+        },
+        "orientation_rad": {
+          "median": 4.4517755528469706e-08,
+          "p95": 1.102268533304443e-07,
+          "max": 1.462497793724483e-07
+        },
+        "max_joint_step_rad": {
+          "median": 0.006910252439185194,
+          "p95": 0.01867015306682321,
+          "max": 0.025980004630924425
+        },
+        "solve_ms": {
+          "median": 1.7833999999999999,
+          "p95": 2.2965750000000003,
+          "max": 3.198
+        },
+        "solve_hz": 539.1422541579767
+      }
+    }
+  }
+}

@@ -1,0 +1,468 @@
+{
+  "robot": "Tiangong 2 Pro",
+  "scenario": "synthetic full URDF FK, both TCPs",
+  "numerical_solver": "TiangongArmIK, jit=False, so_path=None",
+  "source_sha256_lf": "bc459ca00166e5be219206a553c16f639bd03cb49494fb14bf8ae81f3b398433",
+  "urdf_sha256": "0892abfb22932d751f45543ea5a6d5ce35b98828b64ab8e5bb3f87fbf744cee6",
+  "pinocchio": "4.0.0",
+  "casadi": "3.7.2",
+  "numpy": "2.3.5",
+  "joint_order": [
+    "body_yaw_joint",
+    "shoulder_pitch_l_joint",
+    "shoulder_roll_l_joint",
+    "shoulder_yaw_l_joint",
+    "elbow_pitch_l_joint",
+    "elbow_yaw_l_joint",
+    "wrist_pitch_l_joint",
+    "wrist_roll_l_joint",
+    "shoulder_pitch_r_joint",
+    "shoulder_roll_r_joint",
+    "shoulder_yaw_r_joint",
+    "elbow_pitch_r_joint",
+    "elbow_yaw_r_joint",
+    "wrist_pitch_r_joint",
+    "wrist_roll_r_joint"
+  ],
+  "wrist_to_tcp": [
+    [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        -0.0848
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        -0.0848
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ]
+  ],
+  "max_step_rad": 0.06,
+  "position_tol_m": 0.001,
+  "orientation_tol_rad": 0.01,
+  "scoring": "Worse arm each frame, including holds. Each method reuses its last output.",
+  "timing": "Warm solver only including validation, excludes external scoring and setup.",
+  "cases": {
+    "tracking": {
+      "original": {
+        "frames": 160,
+        "holds": 0,
+        "reasons": {
+          "candidate": 160
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 160
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 160,
+        "tcp_and_bounds_pass": 160,
+        "tcp_bounds_and_ipopt_pass": 160,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 0.021906675389199444,
+          "p95": 0.03126615226922827,
+          "max": 0.03164389563468071
+        },
+        "orientation_rad": {
+          "median": 3.4941972178279424e-05,
+          "p95": 7.149149353546472e-05,
+          "max": 7.381285893034596e-05
+        },
+        "max_joint_step_rad": {
+          "median": 0.013736397834217026,
+          "p95": 0.018623390032968146,
+          "max": 0.019121493165109582
+        },
+        "solve_ms": {
+          "median": 1.8249,
+          "p95": 2.3621649999999996,
+          "max": 2.9619
+        },
+        "solve_hz": 525.1652629436825
+      },
+      "refined": {
+        "frames": 160,
+        "holds": 0,
+        "reasons": {
+          "ok": 160
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 160
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 160,
+        "tcp_and_bounds_pass": 160,
+        "tcp_bounds_and_ipopt_pass": 160,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 1.4409159819474112e-05,
+          "p95": 3.066619761827296e-05,
+          "max": 3.11316015682193e-05
+        },
+        "orientation_rad": {
+          "median": 3.433475912464734e-08,
+          "p95": 7.007248906621161e-08,
+          "max": 7.103426554210091e-08
+        },
+        "max_joint_step_rad": {
+          "median": 0.0137368216704713,
+          "p95": 0.018624006182930038,
+          "max": 0.01912596252575205
+        },
+        "solve_ms": {
+          "median": 1.9151500000000001,
+          "p95": 2.3947149999999997,
+          "max": 3.1456
+        },
+        "solve_hz": 509.1294872206908
+      }
+    },
+    "straight_start": {
+      "original": {
+        "frames": 160,
+        "holds": 0,
+        "reasons": {
+          "candidate": 160
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 160
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 160,
+        "tcp_and_bounds_pass": 160,
+        "tcp_bounds_and_ipopt_pass": 160,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 0.09298138855719401,
+          "p95": 0.1937775211490369,
+          "max": 0.2822162122524891
+        },
+        "orientation_rad": {
+          "median": 6.0351491803976855e-05,
+          "p95": 0.00011016432083324464,
+          "max": 0.00011518414148111545
+        },
+        "max_joint_step_rad": {
+          "median": 0.016564890256647962,
+          "p95": 0.02274533820533974,
+          "max": 0.023586379365842264
+        },
+        "solve_ms": {
+          "median": 2.6835,
+          "p95": 4.770834999999999,
+          "max": 6.1426
+        },
+        "solve_hz": 330.1746623964077
+      },
+      "refined": {
+        "frames": 160,
+        "holds": 0,
+        "reasons": {
+          "ok": 160
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 160
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 160,
+        "tcp_and_bounds_pass": 160,
+        "tcp_bounds_and_ipopt_pass": 160,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 1.2212350062757278e-05,
+          "p95": 0.000495791080113961,
+          "max": 0.014002709736240083
+        },
+        "orientation_rad": {
+          "median": 5.6222419572532805e-09,
+          "p95": 1.8844568716901398e-07,
+          "max": 4.401573571402716e-06
+        },
+        "max_joint_step_rad": {
+          "median": 0.016535835582780392,
+          "p95": 0.022937280356464838,
+          "max": 0.023643684990520886
+        },
+        "solve_ms": {
+          "median": 2.7680999999999996,
+          "p95": 4.830344999999999,
+          "max": 7.0444
+        },
+        "solve_hz": 312.91442826915886
+      }
+    },
+    "wrist_limits": {
+      "original": {
+        "frames": 160,
+        "holds": 0,
+        "reasons": {
+          "candidate": 160
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 160
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 160,
+        "tcp_and_bounds_pass": 160,
+        "tcp_bounds_and_ipopt_pass": 160,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 0.015502523160666446,
+          "p95": 0.03401763376328106,
+          "max": 0.034587523059955924
+        },
+        "orientation_rad": {
+          "median": 4.975020966436191e-05,
+          "p95": 0.0001512778139315102,
+          "max": 0.00017133615996580342
+        },
+        "max_joint_step_rad": {
+          "median": 0.012471651857711055,
+          "p95": 0.01875010820742938,
+          "max": 0.01906433066065555
+        },
+        "solve_ms": {
+          "median": 2.69405,
+          "p95": 3.718575,
+          "max": 5.0702
+        },
+        "solve_hz": 351.1529558629266
+      },
+      "refined": {
+        "frames": 160,
+        "holds": 0,
+        "reasons": {
+          "ok": 160
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 160
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 160,
+        "tcp_and_bounds_pass": 160,
+        "tcp_bounds_and_ipopt_pass": 160,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 7.204971460890111e-06,
+          "p95": 1.8628416335537912e-05,
+          "max": 1.9059707210243836e-05
+        },
+        "orientation_rad": {
+          "median": 2.5228797099398018e-08,
+          "p95": 4.2006542424444795e-08,
+          "max": 4.2555769843365946e-08
+        },
+        "max_joint_step_rad": {
+          "median": 0.012470846228855428,
+          "p95": 0.018749723219951987,
+          "max": 0.01906472063332354
+        },
+        "solve_ms": {
+          "median": 2.7048,
+          "p95": 3.946649999999998,
+          "max": 5.7288
+        },
+        "solve_hz": 337.2716828803002
+      }
+    },
+    "reachable_jumps": {
+      "original": {
+        "frames": 12,
+        "holds": 0,
+        "reasons": {
+          "candidate": 12
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 12
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 12,
+        "tcp_and_bounds_pass": 0,
+        "tcp_bounds_and_ipopt_pass": 0,
+        "joint_limit_violations": 0,
+        "step_violations": 12,
+        "position_mm": {
+          "median": 0.025044526886370943,
+          "p95": 0.03860409617941504,
+          "max": 0.040860931077522374
+        },
+        "orientation_rad": {
+          "median": 1.8297547794459226e-05,
+          "p95": 3.554577483393711e-05,
+          "max": 3.765974394877739e-05
+        },
+        "max_joint_step_rad": {
+          "median": 1.5047169532327254,
+          "p95": 1.688844580702452,
+          "max": 1.8165785625722173
+        },
+        "solve_ms": {
+          "median": 6.32255,
+          "p95": 9.0833,
+          "max": 9.8544
+        },
+        "solve_hz": 148.33512365586748
+      },
+      "refined": {
+        "frames": 12,
+        "holds": 12,
+        "reasons": {
+          "tcp_residual": 12
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 12
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 0,
+        "tcp_and_bounds_pass": 0,
+        "tcp_bounds_and_ipopt_pass": 0,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 525.7558211199897,
+          "p95": 575.2948449413792,
+          "max": 578.6892522082994
+        },
+        "orientation_rad": {
+          "median": 0.9638241646158485,
+          "p95": 1.1090857521974953,
+          "max": 1.1131827169411552
+        },
+        "max_joint_step_rad": {
+          "median": 0.0,
+          "p95": 0.0,
+          "max": 0.0
+        },
+        "solve_ms": {
+          "median": 5.23025,
+          "p95": 5.759175,
+          "max": 5.7776
+        },
+        "solve_hz": 187.80459557845379
+      }
+    },
+    "unreachable": {
+      "original": {
+        "frames": 12,
+        "holds": 0,
+        "reasons": {
+          "candidate": 12
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 12
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 0,
+        "tcp_and_bounds_pass": 0,
+        "tcp_bounds_and_ipopt_pass": 0,
+        "joint_limit_violations": 0,
+        "step_violations": 12,
+        "position_mm": {
+          "median": 2531.4830477817895,
+          "p95": 2921.9932639084095,
+          "max": 3160.317165362221
+        },
+        "orientation_rad": {
+          "median": 0.5997483124826468,
+          "p95": 1.0759812555736286,
+          "max": 1.3447804664351621
+        },
+        "max_joint_step_rad": {
+          "median": 2.3527287797265224,
+          "p95": 3.909527042162334,
+          "max": 4.410913631207766
+        },
+        "solve_ms": {
+          "median": 9.482099999999999,
+          "p95": 12.773189999999998,
+          "max": 14.4618
+        },
+        "solve_hz": 107.67305078130256
+      },
+      "refined": {
+        "frames": 12,
+        "holds": 12,
+        "reasons": {
+          "tcp_residual": 12
+        },
+        "final_ipopt_status": {
+          "Solve_Succeeded": 12
+        },
+        "failed_ipopt_steps_one_based": [],
+        "tcp_pass": 0,
+        "tcp_and_bounds_pass": 0,
+        "tcp_bounds_and_ipopt_pass": 0,
+        "joint_limit_violations": 0,
+        "step_violations": 0,
+        "position_mm": {
+          "median": 3000.0,
+          "p95": 3000.0,
+          "max": 3000.0
+        },
+        "orientation_rad": {
+          "median": 1.2843046474485644e-16,
+          "p95": 1.2843046474485644e-16,
+          "max": 1.2843046474485644e-16
+        },
+        "max_joint_step_rad": {
+          "median": 0.0,
+          "p95": 0.0,
+          "max": 0.0
+        },
+        "solve_ms": {
+          "median": 8.2172,
+          "p95": 11.447264999999998,
+          "max": 12.0664
+        },
+        "solve_hz": 117.8354800666556
+      }
+    }
+  }
+}
