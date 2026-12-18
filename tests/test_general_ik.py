@@ -1,10 +1,13 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pinocchio as pin
+from scipy.optimize import lsq_linear
 
 from ik import (
     EndEffectorConfig,
@@ -18,8 +21,17 @@ from ik import (
     leju_dual_arm_config,
 )
 
+if __package__:
+    from .test_generic_position import _dual_slide_config
+else:
+    from test_generic_position import _dual_slide_config
+
 
 URDF_DIR = Path(__file__).resolve().parents[1] / "ik" / "urdf"
+
+
+def _redundant_arm():
+    return RobotConfig.from_json(Path(__file__).parent / "fixtures" / "redundant_arm.json")
 
 
 def _write_synthetic_6dof_arm_urdf(path: Path) -> None:
@@ -201,6 +213,158 @@ class GeneralIKTests(unittest.TestCase):
             self.assertTrue(vres.success, vres.message)
             self.assertAlmostEqual(vres.scale, 1.0)
             self.assertIn("waist_yaw", vres.joint_velocities_rad_s)
+
+    def test_coupled_zero_twist_holds_one_tcp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dual.urdf"
+            _write_waist_coupled_dual_arm_urdf(path)
+            cfg = RobotConfig(
+                path, (EndEffectorConfig("left", "left_tcp"), EndEffectorConfig("right", "right_tcp"))
+            )
+            q = np.array([0.25, -0.4, 0.3, 0.2, -0.8, 0.1, 0.2, -0.35, -0.3, -0.2, -0.75, -0.1, 0.15])
+            for mode in ("qp", "scale"):
+                with self.subTest(mode=mode):
+                    solver = GeneralVelocityIK(cfg, VelocityIKConfig(limit_mode=mode))
+                    kin = solver.kinematics
+                    twists = {"left": Twist((0.02, 0.01, -0.01)), "right": Twist()}
+                    result = solver.solve(kin.q_to_dict(q), twists)
+                    self.assertTrue(result.success, result.message)
+                    self.assertEqual(result.scale, 1.0)
+                    dq = kin.q_from_dict(result.joint_velocities_rad_s)
+                    for name, twist in twists.items():
+                        _, jac = kin.pose_and_jacobian_in_base(q, name, v_indices=np.arange(kin.nv))
+                        np.testing.assert_allclose(jac @ dq, twist.linear_m_s + twist.angular_rad_s, atol=1e-6)
+
+    def test_scale_posture_uses_true_velocity_and_only_remaining_headroom(self):
+        cfg = _redundant_arm()
+        limits = VelocityIKConfig(limit_mode="scale", joint_velocity_scale=0.1)
+        solver = GeneralVelocityIK(cfg, limits)
+        kin = solver.kinematics
+        q = np.array([-0.55, 0.30, 0.25, -1.10, -0.30, 0.20, 0.0])
+        positions = kin.q_to_dict(q)
+        _, jac = kin.pose_and_jacobian_in_base(q, "left")
+        drift = (np.eye(kin.nv) - np.linalg.pinv(jac) @ jac) @ (kin.nominal_q - q)
+        self.assertGreater(np.linalg.norm(drift), 0.1)
+        cap = limits.joint_velocity_scale * kin.velocity_limits
+        for speed in (0.005, 0.1):
+            command = {"left": Twist((speed, 0.0, 0.0))}
+            primary = solver.solve(positions, command)
+            self.assertTrue(primary.success, primary.message)
+            self.assertEqual(primary.scale, 1.0)
+            dq_primary = kin.q_from_dict(primary.joint_velocities_rad_s)
+            for gain in (1.0, 200.0):
+                with self.subTest(speed=speed, gain=gain):
+                    posture = GeneralVelocityIK(cfg, replace(limits, posture_gain=gain), kinematics=kin)
+                    result = posture.solve(positions, command)
+                    self.assertTrue(result.success, result.message)
+                    self.assertEqual(result.scale, primary.scale)
+                    dq = kin.q_from_dict(result.joint_velocities_rad_s)
+                    self.assertTrue(np.all(np.abs(dq) <= cap + 1e-12))
+                    np.testing.assert_allclose(jac @ (dq - dq_primary), 0.0, atol=1e-7)
+                    if gain == 1.0:
+                        np.testing.assert_allclose(dq - dq_primary, drift, atol=1e-7)
+                    else:
+                        self.assertAlmostEqual(float(np.max(np.abs(dq) / cap)), 1.0)
+
+    def test_full_model_matches_reduced_offset_and_locked_parent_tcp(self):
+        cfg = _redundant_arm()
+        active = tuple(f"joint_{i}" for i in range(1, 7))
+        offset = Pose.from_rpy(15, -20, 35, x=0.04, y=-0.03, z=0.05)
+        q = np.array([-0.55, 0.30, 0.25, -1.10, -0.30, 0.20])
+        for ee in (
+            EndEffectorConfig("ee", "tcp", tool_offset=offset, active_joints=active),
+            EndEffectorConfig("ee", "custom", "joint_7", offset, active),
+        ):
+            with self.subTest(frame=ee.frame_name):
+                robot = replace(cfg, end_effectors=(ee,), locked_joint_positions={"joint_7": 0.35})
+                reduced = GeneralVelocityIK(robot)
+                kin = reduced.kinematics
+                nframes = kin.full_model.nframes
+                full = GeneralVelocityIK(robot, kinematics=kin, require_all_full_model_joints=True)
+                self.assertEqual(kin.full_model.nframes, nframes)
+                positions = dict(kin.q_to_dict(q), joint_7=0.35)
+                pose, jac = kin.pose_and_jacobian_in_base(q, "ee")
+                actual = full._tcp_in_base(positions, "ee")
+                np.testing.assert_allclose(actual.homogeneous, pose.homogeneous, atol=1e-12)
+                model = full._full_model
+                jac_full = pin.computeFrameJacobian(
+                    model, model.createData(), np.append(q, 0.35),
+                    full._full_ee_ids["ee"], pin.LOCAL_WORLD_ALIGNED,
+                )
+                np.testing.assert_allclose(jac_full[:, :6], jac, atol=1e-12)
+
+    def test_moving_base_velocity_in_base_and_tool_axes(self):
+        active = tuple(f"joint_{i}" for i in range(1, 8))
+        ee = EndEffectorConfig("left", "tcp", active_joints=active)
+        cfg = replace(_redundant_arm(), base_frame="link_1", end_effectors=(ee,))
+        q = np.array([-0.55, 0.30, 0.25, -1.10, -0.30, 0.20, 0.0])
+        for full in (False, True):
+            solver = GeneralVelocityIK(cfg, require_all_full_model_joints=full)
+            kin = solver.kinematics
+            pose, jac = kin.pose_and_jacobian_in_base(q, "left")
+            desired = jac[:, 2] * 0.05
+            for frame in ("base", "tool"):
+                with self.subTest(full=full, frame=frame):
+                    rot = pose.rotation.T if frame == "tool" else np.eye(3)
+                    twist = Twist(tuple(rot @ desired[:3]), tuple(rot @ desired[3:]), frame)
+                    result = solver.solve(kin.q_to_dict(q), {"left": twist})
+                    self.assertTrue(result.success, result.message)
+                    self.assertEqual(result.scale, 1.0)
+                    dq = kin.q_from_dict(result.joint_velocities_rad_s)
+                    self.assertAlmostEqual(dq[0], 0.0, places=10)
+                    np.testing.assert_allclose(jac @ dq, desired, atol=1e-6)
+
+    def test_qp_near_singularity_damps_task_and_projects_posture(self):
+        limits = VelocityIKConfig(limit_mode="qp", angular_weight_m=1.0, posture_gain=0.2)
+        solver = GeneralVelocityIK(_redundant_arm(), limits)
+        kin = solver.kinematics
+        q = np.array([-0.55, 0.30, 0.25, -0.01, -0.30, 0.01, -0.30])
+        _, jac = kin.pose_and_jacobian_in_base(q, "left")
+        u, s, vt = np.linalg.svd(jac)
+        self.assertLess(s[-1], limits.singularity_threshold)
+        # Along the strongest singular direction, the damped QP has a closed-form solution.
+        target = 0.02 * u[:, 0]
+        twist = Twist(tuple(target[:3]), tuple(target[3:]))
+        result = solver.solve(kin.q_to_dict(q), {"left": twist})
+        self.assertTrue(result.success, result.message)
+        self.assertEqual(result.scale, 1.0)
+        ratio = s[-1] / limits.singularity_threshold
+        lam_sq = s[0] ** 2 * (limits.max_damping**2 * (1 - ratio**2) + limits.min_damping**2 * ratio**2)
+        primary = vt[0] * (0.02 * s[0] / (s[0] ** 2 + lam_sq))
+        null = vt[-1] * (vt[-1] @ (kin.nominal_q - q)) * limits.posture_gain
+        np.testing.assert_allclose(kin.q_from_dict(result.joint_velocities_rad_s), primary + null, atol=1e-9)
+
+    def test_qp_combined_scale_checks_both_groups_before_accepting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _dual_slide_config(Path(tmp) / "dual.urdf")
+            solver = GeneralVelocityIK(cfg, VelocityIKConfig(limit_mode="qp", joint_velocity_scale=0.1))
+            kin = solver.kinematics
+            # With one slide blocked, the other can supply only 0.1 of the requested 0.2 m/s.
+            positions = dict(kin.q_to_dict(kin.nominal_q), left_0_slide=1.0)
+            twists = {"left": Twist((0.2, 0.0, 0.0)), "right": Twist((0.0, 0.1, 0.0))}
+
+            def bounded_solve(a, b, **kwargs):
+                result = lsq_linear(a, b, **kwargs)
+                if corrupt_right and a.shape[1] == kin.nv + 1:
+                    result.x[kin.ee_v_indices["right"]] = 0.0
+                return result
+
+            for corrupt_right in (False, True):
+                with self.subTest(corrupt_right=corrupt_right):
+                    with patch("ik.velocity_ik.lsq_linear", side_effect=bounded_solve) as solve:
+                        result = solver.solve(positions, twists)
+                    # Only an invalid combined solution should trigger fixed-scale retries.
+                    widths = [call.args[0].shape[1] for call in solve.call_args_list]
+                    self.assertEqual(widths[:2], [4, 9])
+                    self.assertEqual(widths.count(9), 1)
+                    self.assertEqual(len(widths) > 2, corrupt_right)
+                    self.assertTrue(result.success, result.message)
+                    self.assertAlmostEqual(result.scale, 0.5, delta=0.011 if corrupt_right else 1e-6)
+                    dq = result.joint_velocities_rad_s
+                    self.assertLessEqual(dq["left_0_slide"], 0.0)
+                    self.assertLessEqual(max(map(abs, dq.values())), 0.1 + 1e-12)
+                    self.assertAlmostEqual(dq["left_1_slide"], 0.1, places=6)
+                    self.assertAlmostEqual(dq["right_2_slide"], result.scale * 0.1, delta=1e-3)
 
     def test_qp_velocity_ik_avoids_limit_lockup_using_redundant_dof(self):
         cfg = leju_dual_arm_config(URDF_DIR / "biped_s45.urdf", use_urdf_tcp=True)

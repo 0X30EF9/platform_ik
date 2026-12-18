@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 import math
 import threading
 
@@ -13,6 +14,19 @@ from scipy.optimize import lsq_linear
 from .config import LineTrackingConfig, RobotConfig, VelocityIKConfig
 from .kinematics import RobotKinematics
 from .types import StraightLine, Twist, Vector, VelocityResult, validate_vector3
+
+
+@dataclass(frozen=True)
+class _VelocityGroup:
+    names: list[str]
+    jac: np.ndarray
+    target: np.ndarray
+    v_low: np.ndarray
+    v_high: np.ndarray
+    magnitude: float
+    dq_unit: np.ndarray
+    dq_null: np.ndarray
+    damping: float
 
 
 class GeneralVelocityIK:
@@ -60,12 +74,10 @@ class GeneralVelocityIK:
                 )
 
         if self._require_full:
-            full = self.kinematics.full_model
-            base_id = full.getFrameId(robot_config.base_frame, pin.FrameType.BODY)
-            if base_id >= full.nframes:
-                base_id = full.getFrameId(robot_config.base_frame)
-            if full.frames[base_id].parentJoint != 0:
-                raise ValueError(f"{robot_config.base_frame} must be fixed to the model origin")
+            self._full_model = self.kinematics.full_model.copy()
+            full = self._full_model
+            self._full_base_id = self.kinematics._resolve_frame_id(full, robot_config.base_frame)
+            self._full_base_is_moving = int(full.frames[self._full_base_id].parentJoint) != 0
             full_names = tuple(full.names)[1:]
             if len(full_names) != full.nq or full.nq != full.nv:
                 raise ValueError(
@@ -83,28 +95,18 @@ class GeneralVelocityIK:
             self.required_joint_names = tuple(
                 sorted(full_names, key=lambda n: full.joints[self._full_joint_ids[n]].idx_q)
             )
-            self._full_base_id = int(base_id)
             self._full_ee_ids = {
-                ee.name: self._resolve_full_ee_id(ee.frame_name)
+                ee.name: self.kinematics._attach_or_resolve_ee(full, ee)
                 for ee in robot_config.end_effectors
             }
             self._full_tl = threading.local()
         else:
             self.required_joint_names = self.kinematics.active_joint_names
 
-    def _resolve_full_ee_id(self, frame_name: str) -> int:
-        full = self.kinematics.full_model
-        fid = full.getFrameId(frame_name, pin.FrameType.BODY)
-        if fid >= full.nframes:
-            fid = full.getFrameId(frame_name)
-        if fid >= full.nframes:
-            raise ValueError(f"the URDF is missing the link/frame {frame_name}")
-        return int(fid)
-
     def _get_full_data(self) -> pin.Data:
         data = getattr(self._full_tl, "data", None)
         if data is None:
-            data = self.kinematics.full_model.createData()
+            data = self._full_model.createData()
             self._full_tl.data = data
         return data
 
@@ -127,7 +129,7 @@ class GeneralVelocityIK:
                 raise ValueError("measured joint position outside the URDF limits")
             q_full = np.clip(q_full, self._full_lower, self._full_upper)
             q_red = np.asarray(
-                [q_full[self.kinematics.full_model.joints[self._full_joint_ids[n]].idx_q]
+                [q_full[self._full_model.joints[self._full_joint_ids[n]].idx_q]
                  for n in self.kinematics.active_joint_names],
                 dtype=float,
             )
@@ -145,9 +147,8 @@ class GeneralVelocityIK:
             )
         q_red, q_full = self._parse_positions(positions)
         if self._require_full and q_full is not None:
-            full = self.kinematics.full_model
             data = self._get_full_data()
-            pin.framesForwardKinematics(full, data, q_full)
+            pin.framesForwardKinematics(self._full_model, data, q_full)
             return data.oMf[self._full_base_id].inverse() * data.oMf[self._full_ee_ids[ee_name]]
 
         data = self.kinematics.get_data()
@@ -160,11 +161,10 @@ class GeneralVelocityIK:
     def _svd_damped_solve(
         self,
         jacobian: np.ndarray,
-        target: np.ndarray,
-        q_sub: np.ndarray | None = None,
-        q_nom_sub: np.ndarray | None = None,
-    ) -> np.ndarray:
-        """Solve J dq = target with smooth SVD adaptive damping near singularities."""
+        target_unit: np.ndarray,
+        posture: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, float]:
+        """Reuse one SVD for the unit task, true null velocity and worst-axis QP damping."""
         cfg = self.velocity_config
         u, s, vt = np.linalg.svd(jacobian, full_matrices=False)
         j_norm = float(s[0]) if len(s) > 0 else 0.0
@@ -178,14 +178,23 @@ class GeneralVelocityIK:
             lam_sq = np.full_like(s, lam_min * lam_min)
 
         damped_inv = s / (s * s + lam_sq)
-        dq = vt.T @ (damped_inv * (u.T @ target))
+        dq_unit = vt.T @ (damped_inv * (u.T @ target_unit))
+        dq_null = np.zeros_like(dq_unit)
+        if posture is not None:
+            # A damped pseudoinverse would leak posture motion into the Cartesian task.
+            rank_tol = np.finfo(float).eps * max(jacobian.shape) * j_norm
+            row_space = vt[s > rank_tol]
+            if len(row_space) < len(posture):
+                dq_null = posture - row_space.T @ (row_space @ posture)
+        return dq_unit, dq_null, math.sqrt(lam_sq[-1]) if s.size else lam_max
 
-        if cfg.posture_gain > 0.0 and q_sub is not None and q_nom_sub is not None:
-            # Project posture drift strictly into the nullspace.
-            proj = vt.T @ ((s * damped_inv)[:, None] * vt)
-            dq_sec = cfg.posture_gain * (q_nom_sub - q_sub)
-            dq = dq + (np.eye(len(dq)) - proj) @ dq_sec
-        return dq
+    @staticmethod
+    def _scale_to_bounds(dq: np.ndarray, low: np.ndarray, high: np.ndarray) -> float:
+        """Largest factor in [0, 1] fitting a velocity into available headroom."""
+        bound = np.where(dq >= 0.0, high, -low)
+        moving = dq != 0.0
+        with np.errstate(over="ignore", divide="ignore"):
+            return float(np.min(bound[moving] / np.abs(dq[moving]), initial=1.0))
 
     def _compute_group_bounds(
         self,
@@ -211,8 +220,72 @@ class GeneralVelocityIK:
         achieved = (jacobian @ velocity).reshape(-1, 6)
         requested = target.reshape(-1, 6)
         errors = np.linalg.norm(achieved - requested, axis=1)
-        allowed = self.velocity_config.max_relative_twist_error * np.linalg.norm(requested, axis=1) + 1e-12
+        ee_norms = np.linalg.norm(requested, axis=1)
+        group_ref = float(np.max(ee_norms)) if ee_norms.size else 0.0
+        ref_norms = np.where(ee_norms > 0.0, ee_norms, 0.1 * group_ref)
+        allowed = self.velocity_config.max_relative_twist_error * ref_norms + 1e-12
         return bool(np.isfinite(errors).all() and np.all(errors <= allowed))
+
+    def _bounded_qp(
+        self,
+        groups: Sequence[_VelocityGroup],
+        scale: float,
+    ) -> dict[str, float] | None:
+        """Track a prescribed common scale, allowing redundant joints to redistribute motion."""
+        velocities: dict[str, float] = {}
+        for g in groups:
+            target = scale * g.target
+            a_aug = np.vstack((g.jac, g.damping * np.eye(len(g.names))))
+            b_aug = np.concatenate((target, g.damping * g.dq_null))
+            res = lsq_linear(a_aug, b_aug, bounds=(g.v_low, g.v_high), lsmr_tol="auto")
+            if not res.success or not np.isfinite(res.x).all():
+                return None
+            if not self._twist_error_ok(g.jac, res.x, target):
+                return None
+            velocities.update(zip(g.names, res.x.tolist()))
+        return velocities
+
+    def _alpha_qp(
+        self,
+        groups: Sequence[_VelocityGroup],
+    ) -> tuple[float, dict[str, float]] | None:
+        """Find one synchronized scale alongside all groups' bounded velocities."""
+        n = sum(len(g.names) for g in groups)
+        m = sum(g.target.size for g in groups)
+        a = np.zeros((m + n + 1, n + 1))
+        b = np.zeros(m + n + 1)
+        low, high = np.empty(n + 1), np.empty(n + 1)
+        row = col = 0
+        for g in groups:
+            task = slice(row, row + g.target.size)
+            dofs = slice(col, col + len(g.names))
+            regularizer = slice(m + col, m + col + len(g.names))
+            # Prioritize J dq = alpha * target over the preference for alpha = 1.
+            weight = 1e4 / max(g.magnitude, 1e-12)
+            a[task, dofs] = weight * g.jac
+            a[task, -1] = -weight * g.target
+            a[regularizer, dofs] = g.damping * np.eye(len(g.names))
+            b[regularizer] = g.damping * g.dq_null
+            low[dofs], high[dofs] = g.v_low, g.v_high
+            row += g.target.size
+            col += len(g.names)
+        a[-1, -1] = b[-1] = 1.0
+        low[-1], high[-1] = 0.0, 1.0
+        res = lsq_linear(a, b, bounds=(low, high), method="bvls")
+        if not res.success or not np.isfinite(res.x).all():
+            return None
+        alpha = float(res.x[-1])
+        if not 0.0 < alpha <= 1.0:
+            return None
+        velocities: dict[str, float] = {}
+        col = 0
+        for g in groups:
+            dq = res.x[col : col + len(g.names)]
+            if not self._twist_error_ok(g.jac, dq, alpha * g.target):
+                return None
+            velocities.update(zip(g.names, dq.tolist()))
+            col += len(g.names)
+        return alpha, velocities
 
     def solve(
         self,
@@ -259,11 +332,12 @@ class GeneralVelocityIK:
 
         # Compute forward kinematics and Jacobians once using reusable thread-local Data.
         if self._require_full and q_full is not None:
-            model = self.kinematics.full_model
+            model = self._full_model
             data = self._get_full_data()
             pin.computeJointJacobians(model, data, q_full)
             pin.updateFramePlacements(model, data)
             base_id = self._full_base_id
+            base_is_moving = self._full_base_is_moving
             ee_id_map = self._full_ee_ids
             q_vec = q_full
             lower_all = self._full_lower
@@ -271,13 +345,13 @@ class GeneralVelocityIK:
             vel_lim_all = np.asarray(model.velocityLimit, dtype=float)
             q_idx_of = lambda jn: int(model.joints[self._full_joint_ids[jn]].idx_q)
             v_idx_of = lambda jn: int(model.joints[self._full_joint_ids[jn]].idx_v)
-            nom_of = lambda jn: float(self.kinematics.nominal_q[self.kinematics.joint_q_indices[jn]])
         else:
             model = self.kinematics.model
             data = self.kinematics.get_data()
             pin.computeJointJacobians(model, data, q_red)
             pin.updateFramePlacements(model, data)
             base_id = self.kinematics.base_frame_id
+            base_is_moving = self.kinematics._base_is_moving
             ee_id_map = self.kinematics.ee_frame_ids
             q_vec = q_red
             lower_all = self.kinematics.lower_limits
@@ -285,15 +359,11 @@ class GeneralVelocityIK:
             vel_lim_all = self.kinematics.velocity_limits
             q_idx_of = lambda jn: self.kinematics.joint_q_indices[jn]
             v_idx_of = lambda jn: self.kinematics.joint_v_indices[jn]
-            nom_of = lambda jn: float(self.kinematics.nominal_q[self.kinematics.joint_q_indices[jn]])
 
         command_map = dict(commands)
         cfg = self.velocity_config
 
-        # Build per-independent-group Jacobians and solve each group cleanly.
-        group_data: list[
-            tuple[list[str], np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
-        ] = []
+        group_data: list[_VelocityGroup] = []
         for group in self.kinematics.ee_groups:
             group_ees = [name for name in group if name in command_map]
             if not group_ees:
@@ -314,135 +384,83 @@ class GeneralVelocityIK:
             for name in group_ees:
                 twist = command_map[name]
                 tcp_id = ee_id_map[name]
-                axes_id = base_id if twist.frame == "base" else tcp_id
-                axes_from_world = data.oMf[axes_id].rotation.T
-                jac_w = np.asarray(
-                    pin.getFrameJacobian(model, data, tcp_id, pin.LOCAL_WORLD_ALIGNED),
-                    dtype=float,
+                jac_ee = self.kinematics._relative_jacobian(
+                    model, data, base_id, tcp_id, v_idx,
+                    base_is_moving=base_is_moving, tool_axes=twist.frame == "tool",
                 )
-                rows.append(axes_from_world @ jac_w[:3, v_idx])
-                rows.append(w_ang * (axes_from_world @ jac_w[3:, v_idx]))
+                jac_ee[3:] *= w_ang
+                rows.append(jac_ee)
                 target_parts.append(desired_by_ee[name])
 
             jac = np.vstack(rows)
             if not np.isfinite(jac).all():
                 return VelocityResult(False, zero_velocities, 0.0, "nonfinite Jacobian")
             target = np.concatenate(target_parts)
+            t_mag = float(np.max(np.abs(target)))
+            if t_mag == 0.0:
+                # Entirely idle independent groups keep their zero velocities.
+                continue
             v_low, v_high = self._compute_group_bounds(
                 q_vec[q_idx], lower_all[q_idx], upper_all[q_idx], vel_lim_all[v_idx]
             )
-            q_nom_sub = np.array([nom_of(jn) for jn in g_joints], dtype=float)
-            group_data.append((g_joints, jac, target, v_low, v_high, q_vec[q_idx], q_nom_sub))
-
-        # Mode 1: Bounded QP mode — uses redundant DOFs to track full twist around joint limits!
-        if cfg.limit_mode == "qp":
-            qp_solutions: dict[str, float] = {}
-            all_full_speed_ok = True
-            for g_joints, jac, target, v_low, v_high, q_sub, q_nom_sub in group_data:
-                t_mag = float(np.max(np.abs(target)))
-                if t_mag == 0.0:
-                    for jn in g_joints:
-                        qp_solutions[jn] = 0.0
-                    continue
-
-                j_norm = float(np.linalg.norm(jac))
-                lam = cfg.min_damping * max(1.0, j_norm)
-                n_dof = len(g_joints)
-                a_aug = np.vstack((jac, lam * np.eye(n_dof)))
-                b_aug = np.concatenate(
-                    (target, lam * cfg.posture_gain * (q_nom_sub - q_sub))
-                )
-                res = lsq_linear(a_aug, b_aug, bounds=(v_low, v_high), lsmr_tol="auto")
-                if not res.success or not np.isfinite(res.x).all():
-                    all_full_speed_ok = False
-                    break
-                if not self._twist_error_ok(jac, res.x, target):
-                    all_full_speed_ok = False
-                    break
-                for jn, val in zip(g_joints, res.x.tolist()):
-                    qp_solutions[jn] = val
-
-            if all_full_speed_ok:
-                ordered_out = {jn: qp_solutions[jn] for jn in ordered_joint_names}
-                return VelocityResult(True, ordered_out, 1.0, "twist followed")
-
-        # Mode 2 (or QP saturated fallback): decoupled SVD-DLS + synchronized uniform scaling.
-        raw_vel_by_group: list[tuple[list[str], np.ndarray, np.ndarray, np.ndarray]] = []
-        global_scale = 1.0
-        for g_joints, jac, target, v_low, v_high, q_sub, q_nom_sub in group_data:
-            t_mag = float(np.max(np.abs(target)))
-            if t_mag == 0.0:
-                raw_vel_by_group.append((g_joints, np.zeros(len(g_joints)), v_low, v_high))
-                continue
-
-            target_unit = target / t_mag
+            posture = None
+            if cfg.posture_gain > 0.0:
+                nominal_idx = [self.kinematics.joint_q_indices[jn] for jn in g_joints]
+                posture = cfg.posture_gain * (self.kinematics.nominal_q[nominal_idx] - q_vec[q_idx])
             try:
-                dq_unit = self._svd_damped_solve(jac, target_unit, q_sub, q_nom_sub)
+                dq_unit, dq_null, damping = self._svd_damped_solve(jac, target / t_mag, posture)
             except np.linalg.LinAlgError:
                 return VelocityResult(False, zero_velocities, 0.0, "velocity IK solve failed")
+            group_data.append(
+                _VelocityGroup(g_joints, jac, target, v_low, v_high, t_mag, dq_unit, dq_null, damping)
+            )
 
-            if not self._twist_error_ok(jac, dq_unit, target_unit):
+        if cfg.limit_mode == "qp":
+            full = self._bounded_qp(group_data, 1.0)
+            if full is not None:
+                return VelocityResult(True, zero_velocities | full, 1.0, "twist followed")
+
+        # Only primary Cartesian motion determines the common scale.
+        global_scale = 1.0
+        for g in group_data:
+            if not self._twist_error_ok(g.jac, g.dq_unit, g.target / g.magnitude):
                 return VelocityResult(False, zero_velocities, 0.0, "requested twist cannot be followed")
-
-            dq_full = dq_unit * t_mag
-            bound = np.where(dq_full >= 0.0, v_high, -v_low)
-            moving = dq_full != 0.0
-            with np.errstate(over="ignore", divide="ignore"):
-                group_scale = float(np.min(bound[moving] / np.abs(dq_full[moving]), initial=np.inf))
+            group_scale = self._scale_to_bounds(g.dq_unit * g.magnitude, g.v_low, g.v_high)
             global_scale = min(global_scale, group_scale)
-            raw_vel_by_group.append((g_joints, dq_full, v_low, v_high))
 
-        # In QP mode, if unconstrained direction hit a 0-margin bound (global_scale == 0),
-        # try a binary search on alpha in (0, 1] using bounded QP so redundant DOFs can still move!
         if cfg.limit_mode == "qp" and global_scale < 1e-6:
-            alpha_lo, alpha_hi = 0.0, 1.0
-            best_alpha = 0.0
-            best_sol: dict[str, float] | None = None
-            for _ in range(12):
-                alpha_mid = 0.5 * (alpha_lo + alpha_hi)
-                cand: dict[str, float] = {}
-                ok_mid = True
-                for g_joints, jac, target, v_low, v_high, q_sub, q_nom_sub in group_data:
-                    scaled_t = alpha_mid * target
-                    if float(np.max(np.abs(scaled_t))) == 0.0:
-                        for jn in g_joints:
-                            cand[jn] = 0.0
-                        continue
-                    j_norm = float(np.linalg.norm(jac))
-                    lam = cfg.min_damping * max(1.0, j_norm)
-                    a_aug = np.vstack((jac, lam * np.eye(len(g_joints))))
-                    b_aug = np.concatenate(
-                        (scaled_t, lam * cfg.posture_gain * (q_nom_sub - q_sub))
-                    )
-                    res = lsq_linear(a_aug, b_aug, bounds=(v_low, v_high), lsmr_tol="auto")
-                    if not res.success or not self._twist_error_ok(jac, res.x, scaled_t):
-                        ok_mid = False
-                        break
-                    for jn, val in zip(g_joints, res.x.tolist()):
-                        cand[jn] = val
-                if ok_mid:
-                    best_alpha = alpha_mid
-                    best_sol = cand
-                    alpha_lo = alpha_mid
-                else:
-                    alpha_hi = alpha_mid
-            if best_sol is not None and best_alpha > 0.0:
-                ordered_out = {jn: best_sol[jn] for jn in ordered_joint_names}
+            best = self._alpha_qp(group_data)
+            if best is None:
+                # If the joint solve misses a group's tolerance, retry at fixed scales.
+                lo, hi = 0.0, 1.0
+                for _ in range(12):
+                    mid = 0.5 * (lo + hi)
+                    candidate = self._bounded_qp(group_data, mid)
+                    if candidate is None:
+                        hi = mid
+                    else:
+                        lo = mid
+                        best = mid, candidate
+            if best is not None:
+                alpha, velocities = best
                 return VelocityResult(
-                    True, ordered_out, best_alpha, "joint limits scaled the twist (qp)"
+                    True, zero_velocities | velocities, alpha, "joint limits scaled the twist (qp)"
                 )
 
-        scaled_map: dict[str, float] = {}
-        for g_joints, dq_full, _, _ in raw_vel_by_group:
-            for jn, val in zip(g_joints, (dq_full * global_scale).tolist()):
-                scaled_map[jn] = val
-        ordered_out = {jn: scaled_map[jn] for jn in ordered_joint_names}
-        limited = global_scale < 1.0
+        scaled_map = zero_velocities.copy()
+        for g in group_data:
+            dq = g.dq_unit * g.magnitude * global_scale
+            if cfg.posture_gain > 0.0:
+                # Posture is already a velocity. It can use only the remaining headroom.
+                dq = np.clip(dq, g.v_low, g.v_high)
+                null_scale = self._scale_to_bounds(g.dq_null, g.v_low - dq, g.v_high - dq)
+                dq += null_scale * g.dq_null
+            scaled_map.update(zip(g.names, np.clip(dq, g.v_low, g.v_high).tolist()))
         return VelocityResult(
             True,
-            ordered_out,
+            scaled_map,
             global_scale,
-            "joint limits scaled the twist" if limited else "twist followed",
+            "joint limits scaled the twist" if global_scale < 1.0 else "twist followed",
         )
 
     def start_line(
