@@ -1,4 +1,15 @@
-# Platform IK — 通用机械臂位置与速度逆运动学求解库
+# Platform IK · 乐聚双臂
+
+本分支 `codex/leju` 延续原仓库的乐聚实现，包含位置、四元数、速度入口、9 份 URDF 和 Kuavo 适配器。原始版本可追溯到 `d78b884`，分支起点为 `6b9516c`。进行数值测试无需连接机器人。请从仓库根目录运行下方命令。
+
+| 分支 | 用途 |
+| --- | --- |
+| [main](https://github.com/0X30EF9/platform_ik/tree/main) | 通用位置与速度 IK |
+| [codex/leju](https://github.com/0X30EF9/platform_ik/tree/codex/leju) | 乐聚 S 系列与 Kuavo 适配 |
+| [codex/ubtech-tianyi](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tianyi) | 优必选天轶 TY2 能力框架与仿真 |
+| [codex/ubtech-tiangong](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tiangong) | 优必选天工 2 Pro 遥操作 |
+
+## 求解器
 
 基于 Pinocchio 构建的配置驱动、跨构型通用逆运动学（IK）引擎，同时支持：
 
