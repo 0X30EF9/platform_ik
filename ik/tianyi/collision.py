@@ -135,27 +135,80 @@ def _reach_bounds(model, capsules):
     return tuple(float(value) for value in lengths.values())
 
 
-class CollisionChecker:
-    """Reusable offline checker. Use one instance per worker (mutable FK data)."""
+def _moving(capsules):
+    # The shoulder mount and socket intentionally overlap the chest.
+    # Start torso checks at shoulder yaw, 102.5 mm down from the roll axis.
+    return tuple(c for c in capsules if c.part not in ("mount", "socket"))
+
+
+class _Checker:
+    """Shared input validation and mutable FK state. One instance per worker."""
 
     version = "ty2-upper-capsules-v1"
 
-    def __init__(self):
+    def __init__(self, names):
+        self._names = names
         self.urdf_sha256 = sha256(_URDF.read_bytes()).hexdigest()
         self._model = model = pin.buildModelFromUrdf(str(_URDF))
         self._data = model.createData()
         self._q = pin.neutral(model)
-        self._indices = np.array([model.joints[model.getJointId(n)].idx_q for n in _JOINTS])
+        self._indices = np.array([model.joints[model.getJointId(n)].idx_q for n in names])
         self._lo = model.lowerPositionLimit[self._indices]
         self._hi = model.upperPositionLimit[self._indices]
+
+    def _forward(self, arms, torso4):
+        n = len(self._names) - 4
+        arms = np.asarray(arms, dtype=float)
+        torso = np.zeros(4) if torso4 is None else np.asarray(torso4, dtype=float)
+        if arms.shape != (n,) or torso.shape != (4,):
+            raise ValueError(f"Expected q{n} shape ({n},) and torso4 shape (4,)")
+        values = np.concatenate((arms, torso))
+        invalid = ~np.isfinite(values) | (values < self._lo) | (values > self._hi)
+        if invalid.any():
+            names = ", ".join(self._names[i] for i in np.flatnonzero(invalid))
+            raise ValueError(f"Non-finite or outside URDF limits (rad): {names}")
+        self._q[self._indices] = values
+        pin.forwardKinematics(self._model, self._data, self._q)
+
+
+class ArmChecker(_Checker):
+    """One arm against the upper torso. No opposite-arm geometry or clearance."""
+
+    def __init__(self, side):
+        if side not in ARM_JOINTS:
+            raise ValueError("side must be left or right")
+        super().__init__((*ARM_JOINTS[side], *TORSO_JOINTS))
+        self.side = side
+        moving = _moving(_arm(side))
+        self._body = _Group(self._model, moving, _TORSO)
+        self.pairs = self._body.names
+        # Native result references update in place on each call to computeDistances.
+        self._results = tuple(self._body.data.distanceResults)
+        axes = slice(0, 7) if side == "left" else slice(7, 14)
+        reach = np.array([_reach_bounds(self._model, (c,))[axes] for c in moving])
+        self._reach = reach.repeat(len(_TORSO), axis=0)
+        self._radius = np.array([a.radius + b.radius for a, b in product(moving, _TORSO)])
+
+    def check(self, q7, torso4=None) -> Clearance:
+        """Return the closest arm/torso pair at seven joint angles in radians."""
+        self._forward(q7, torso4)
+        return self._body.nearest(self._model, self._data)
+
+    def _distances(self):
+        """Copy the complete pair profile from the most recent check."""
+        return np.array([r.min_distance for r in self._results])
+
+
+class CollisionChecker(_Checker):
+    """Reusable offline checker. Use one instance per worker (mutable FK data)."""
+
+    def __init__(self):
+        super().__init__(_JOINTS)
+        model = self._model
         left, right = _arm("left"), _arm("right")
         self.travel_bounds = _reach_bounds(model, left + right)
         self._arms = _Group(model, left, right)
-        # The shoulder mount and socket join the chest and intentionally
-        # overlap it. Keep them for opposite-arm checks. Start torso checks
-        # at shoulder yaw, 102.5 mm down from the roll axis.
-        moving = tuple(c for c in left + right if c.part not in ("mount", "socket"))
-        self._body = _Group(model, moving, _TORSO)
+        self._body = _Group(model, _moving(left + right), _TORSO)
         self.pairs = {"arm_arm": self._arms.names, "arm_torso": self._body.names}
 
     def check(self, q14, torso4=None) -> CollisionReport:
@@ -165,16 +218,6 @@ class CollisionChecker:
         therefore leaves these relative distances invariant. No conclusion
         about clearances to other parts of the body follows.
         """
-        arms = np.asarray(q14, dtype=float)
-        torso = np.zeros(4) if torso4 is None else np.asarray(torso4, dtype=float)
-        if arms.shape != (14,) or torso.shape != (4,):
-            raise ValueError("Expected q14 shape (14,) and torso4 shape (4,)")
-        values = np.concatenate((arms, torso))
-        invalid = ~np.isfinite(values) | (values < self._lo) | (values > self._hi)
-        if invalid.any():
-            names = ", ".join(_JOINTS[i] for i in np.flatnonzero(invalid))
-            raise ValueError(f"Non-finite or outside URDF limits (rad): {names}")
-        self._q[self._indices] = values
-        pin.forwardKinematics(self._model, self._data, self._q)
+        self._forward(q14, torso4)
         return CollisionReport(self._arms.nearest(self._model, self._data),
                                self._body.nearest(self._model, self._data))

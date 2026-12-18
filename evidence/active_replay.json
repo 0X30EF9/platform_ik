@@ -1,0 +1,633 @@
+{
+  "scope": "Offline TY2 /arm/cmd_pos replay. No synchronized feedback, dynamics or hardware. One arm against upper torso only, uncalibrated capsule endpoints. No opposite arm. ActiveIK reviews the arm-to-torso segment before acceptance. Step change is the largest axis second difference within each segment, not a time-normalized acceleration.",
+  "input_sha256": "184fb8cb1dd544b1ec3a58ec316bc8fff15f173966f7a23f7b376bb661d8cc2d",
+  "urdf_sha256": "f5ee6e4cacac7cdd064bc381ac6e8684ed03e2f74ebcf5083970a37cbf48a8fa",
+  "geometry": "ty2-upper-capsules-v1",
+  "frames_by_side": {
+    "right": 14434,
+    "left": 243
+  },
+  "scoring": "Goal from recorded TCP FK in base_footprint at zero model torso. Independent URDF FK, 1 mm and 0.005 rad, joint limits. Steps are maximum absolute axis changes from each method's actual seed. Refined IK may accept warnings. Active rejects endpoints at or below 20 mm. Failed requests hold the seed and are scored against the current goal. Blocked seeds have no output.",
+  "reset": {
+    "policy": "Both solvers start from the preceding recorded command on each pair. New warnings are refined candidates at or below 20 mm from a clear seed. Among jointly accepted results compare FK above 1 nm and 1 nrad floors, minimum limit margin, and a step budget of max(refined step, 0.020 rad).",
+    "pairs": 14530,
+    "warned_seed": {
+      "pairs": 636,
+      "refined": {
+        "requests": 636,
+        "accepted": 636,
+        "holds": 0,
+        "blocked_seed": 0,
+        "returned_despite_blocked_seed": 0,
+        "no_solution_including_blocked": 0,
+        "adjusted_accepted": 0,
+        "candidate_warnings": 634,
+        "outcomes": {
+          "accepted": 636
+        },
+        "solver_reasons": {
+          "solved": 636
+        },
+        "accepted_only": {
+          "frames": 636,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 2.4814695432555698e-08,
+            "p95": 0.00020935104624316298,
+            "max": 0.0009937568162781605
+          },
+          "rotation_rad": {
+            "median": 3.1371917404576434e-11,
+            "p95": 2.1113388358067196e-07,
+            "max": 2.0354754012413233e-06
+          },
+          "step_rad": {
+            "median": 0.0009524190037938363,
+            "p95": 0.014865550437721364,
+            "max": 0.021533631876484494
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.11659985548948326,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 12.174779484683595,
+          "warnings": 634,
+          "overlaps": 0
+        },
+        "including_holds": {
+          "frames": 636,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 2.4814695432555698e-08,
+            "p95": 0.00020935104624316298,
+            "max": 0.0009937568162781605
+          },
+          "rotation_rad": {
+            "median": 3.1371917404576434e-11,
+            "p95": 2.1113388358067196e-07,
+            "max": 2.0354754012413233e-06
+          },
+          "step_rad": {
+            "median": 0.0009524190037938363,
+            "p95": 0.014865550437721364,
+            "max": 0.021533631876484494
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.11659985548948326,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 12.174779484683595,
+          "warnings": 634,
+          "overlaps": 0
+        }
+      },
+      "active": {
+        "requests": 636,
+        "accepted": 0,
+        "holds": 0,
+        "blocked_seed": 636,
+        "returned_despite_blocked_seed": 0,
+        "no_solution_including_blocked": 636,
+        "adjusted_accepted": 0,
+        "candidate_warnings": 0,
+        "outcomes": {
+          "blocked_seed": 636
+        },
+        "solver_reasons": {
+          "start_arm_torso": 636
+        },
+        "accepted_only": {
+          "frames": 0,
+          "outside_fk_tolerance": 0,
+          "position_mm": null,
+          "rotation_rad": null,
+          "step_rad": null,
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": null,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": null,
+          "warnings": 0,
+          "overlaps": 0
+        },
+        "including_holds": {
+          "frames": 0,
+          "outside_fk_tolerance": 0,
+          "position_mm": null,
+          "rotation_rad": null,
+          "step_rad": null,
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": null,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": null,
+          "warnings": 0,
+          "overlaps": 0
+        }
+      },
+      "paired": {
+        "accepted_both": 0,
+        "warnings_resolved": 0,
+        "position_regressions": 0,
+        "rotation_regressions": 0,
+        "margin_regressions": 0,
+        "over_step_budget": 0
+      }
+    },
+    "clear_seed": {
+      "pairs": 13894,
+      "refined": {
+        "requests": 13894,
+        "accepted": 13894,
+        "holds": 0,
+        "blocked_seed": 0,
+        "returned_despite_blocked_seed": 0,
+        "no_solution_including_blocked": 0,
+        "adjusted_accepted": 0,
+        "candidate_warnings": 8,
+        "outcomes": {
+          "accepted": 13894
+        },
+        "solver_reasons": {
+          "solved": 13894
+        },
+        "accepted_only": {
+          "frames": 13894,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 2.1729215693871124e-07,
+            "p95": 0.00013188077748507525,
+            "max": 0.0009994422279483769
+          },
+          "rotation_rad": {
+            "median": 3.014332215774553e-10,
+            "p95": 8.37395616717492e-08,
+            "max": 2.45645024307879e-06
+          },
+          "step_rad": {
+            "median": 0.007619237527414002,
+            "p95": 0.014983375089822198,
+            "max": 0.05756180539150141
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.1032563785796543,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 19.600315508285586,
+          "warnings": 8,
+          "overlaps": 0
+        },
+        "including_holds": {
+          "frames": 13894,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 2.1729215693871124e-07,
+            "p95": 0.00013188077748507525,
+            "max": 0.0009994422279483769
+          },
+          "rotation_rad": {
+            "median": 3.014332215774553e-10,
+            "p95": 8.37395616717492e-08,
+            "max": 2.45645024307879e-06
+          },
+          "step_rad": {
+            "median": 0.007619237527414002,
+            "p95": 0.014983375089822198,
+            "max": 0.05756180539150141
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.1032563785796543,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 19.600315508285586,
+          "warnings": 8,
+          "overlaps": 0
+        }
+      },
+      "active": {
+        "requests": 13894,
+        "accepted": 13894,
+        "holds": 0,
+        "blocked_seed": 0,
+        "returned_despite_blocked_seed": 0,
+        "no_solution_including_blocked": 0,
+        "adjusted_accepted": 330,
+        "candidate_warnings": 0,
+        "outcomes": {
+          "accepted": 13894
+        },
+        "solver_reasons": {
+          "clear": 13894
+        },
+        "accepted_only": {
+          "frames": 13894,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 1.9689366193986009e-07,
+            "p95": 0.0001206651615385111,
+            "max": 0.0009994422279483769
+          },
+          "rotation_rad": {
+            "median": 2.6065135500591094e-10,
+            "p95": 7.69731956009731e-08,
+            "max": 2.45645024307879e-06
+          },
+          "step_rad": {
+            "median": 0.007675405798704904,
+            "p95": 0.014980241648030657,
+            "max": 0.05756180539150141
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.1032563785796543,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 20.523654606150245,
+          "warnings": 0,
+          "overlaps": 0
+        },
+        "including_holds": {
+          "frames": 13894,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 1.9689366193986009e-07,
+            "p95": 0.0001206651615385111,
+            "max": 0.0009994422279483769
+          },
+          "rotation_rad": {
+            "median": 2.6065135500591094e-10,
+            "p95": 7.69731956009731e-08,
+            "max": 2.45645024307879e-06
+          },
+          "step_rad": {
+            "median": 0.007675405798704904,
+            "p95": 0.014980241648030657,
+            "max": 0.05756180539150141
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.1032563785796543,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 20.523654606150245,
+          "warnings": 0,
+          "overlaps": 0
+        }
+      },
+      "paired": {
+        "accepted_both": 13894,
+        "warnings_resolved": 8,
+        "position_regressions": 0,
+        "rotation_regressions": 0,
+        "margin_regressions": 0,
+        "over_step_budget": 0
+      }
+    },
+    "new_warning_subset": {
+      "pairs": 8,
+      "refined": {
+        "requests": 8,
+        "accepted": 8,
+        "holds": 0,
+        "blocked_seed": 0,
+        "returned_despite_blocked_seed": 0,
+        "no_solution_including_blocked": 0,
+        "adjusted_accepted": 0,
+        "candidate_warnings": 8,
+        "outcomes": {
+          "accepted": 8
+        },
+        "solver_reasons": {
+          "solved": 8
+        },
+        "accepted_only": {
+          "frames": 8,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 5.033638332477236e-07,
+            "p95": 1.2367668671918612e-06,
+            "max": 1.2583547898052315e-06
+          },
+          "rotation_rad": {
+            "median": 1.7255189640733132e-09,
+            "p95": 4.844594614120895e-09,
+            "max": 5.183486519278695e-09
+          },
+          "step_rad": {
+            "median": 0.010138813375572764,
+            "p95": 0.012153270036465625,
+            "max": 0.012218132379435476
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.20071192956467596,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 19.600315508285586,
+          "warnings": 8,
+          "overlaps": 0
+        },
+        "including_holds": {
+          "frames": 8,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 5.033638332477236e-07,
+            "p95": 1.2367668671918612e-06,
+            "max": 1.2583547898052315e-06
+          },
+          "rotation_rad": {
+            "median": 1.7255189640733132e-09,
+            "p95": 4.844594614120895e-09,
+            "max": 5.183486519278695e-09
+          },
+          "step_rad": {
+            "median": 0.010138813375572764,
+            "p95": 0.012153270036465625,
+            "max": 0.012218132379435476
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.20071192956467596,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 19.600315508285586,
+          "warnings": 8,
+          "overlaps": 0
+        }
+      },
+      "active": {
+        "requests": 8,
+        "accepted": 8,
+        "holds": 0,
+        "blocked_seed": 0,
+        "returned_despite_blocked_seed": 0,
+        "no_solution_including_blocked": 0,
+        "adjusted_accepted": 8,
+        "candidate_warnings": 0,
+        "outcomes": {
+          "accepted": 8
+        },
+        "solver_reasons": {
+          "clear": 8
+        },
+        "accepted_only": {
+          "frames": 8,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 1.0369660915176742e-11,
+            "p95": 3.1541252181916326e-07,
+            "max": 4.852360268221859e-07
+          },
+          "rotation_rad": {
+            "median": 1.0106093748133522e-14,
+            "p95": 1.0450729501035724e-10,
+            "max": 1.6076717771351408e-10
+          },
+          "step_rad": {
+            "median": 0.013296595523193427,
+            "p95": 0.015836885144592423,
+            "max": 0.016213291066098368
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.21044736170929781,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 20.57401835086578,
+          "warnings": 0,
+          "overlaps": 0
+        },
+        "including_holds": {
+          "frames": 8,
+          "outside_fk_tolerance": 0,
+          "position_mm": {
+            "median": 1.0369660915176742e-11,
+            "p95": 3.1541252181916326e-07,
+            "max": 4.852360268221859e-07
+          },
+          "rotation_rad": {
+            "median": 1.0106093748133522e-14,
+            "p95": 1.0450729501035724e-10,
+            "max": 1.6076717771351408e-10
+          },
+          "step_rad": {
+            "median": 0.013296595523193427,
+            "p95": 0.015836885144592423,
+            "max": 0.016213291066098368
+          },
+          "steps_over_0.15_rad": 0,
+          "min_margin_rad": 0.21044736170929781,
+          "margin_below_0.05_rad": 0,
+          "min_clearance_mm": 20.57401835086578,
+          "warnings": 0,
+          "overlaps": 0
+        }
+      },
+      "paired": {
+        "accepted_both": 8,
+        "warnings_resolved": 8,
+        "position_regressions": 0,
+        "rotation_regressions": 0,
+        "margin_regressions": 0,
+        "over_step_budget": 0
+      }
+    }
+  },
+  "continuous": {
+    "policy": "Start at each segment's first recorded pose. Split at side changes, nonpositive dt or gaps over 100 ms. Skip an entire segment for both methods if its first pose triggers a warning. Each method feeds back only its own last accepted result, never the next recorded seed.",
+    "segments_by_side": {
+      "right": 146,
+      "left": 1
+    },
+    "blocked_segments_by_side": {
+      "right": 9,
+      "left": 0
+    },
+    "segments": 147,
+    "blocked_segments": 9,
+    "skipped_pairs": 629,
+    "pairs": 13901,
+    "refined": {
+      "requests": 13901,
+      "accepted": 13901,
+      "holds": 0,
+      "blocked_seed": 0,
+      "returned_despite_blocked_seed": 0,
+      "no_solution_including_blocked": 0,
+      "adjusted_accepted": 0,
+      "candidate_warnings": 121,
+      "outcomes": {
+        "accepted": 13901
+      },
+      "solver_reasons": {
+        "solved": 13901
+      },
+      "accepted_only": {
+        "frames": 13901,
+        "outside_fk_tolerance": 0,
+        "position_mm": {
+          "median": 7.6768509812467e-07,
+          "p95": 0.0002995622469997025,
+          "max": 0.0009990195826216775
+        },
+        "rotation_rad": {
+          "median": 1.221183512926464e-09,
+          "p95": 2.4254877233716295e-07,
+          "max": 2.1424198538151506e-06
+        },
+        "step_rad": {
+          "median": 0.007577692359685306,
+          "p95": 0.015268906856314123,
+          "max": 0.05947239999205678
+        },
+        "steps_over_0.15_rad": 0,
+        "min_margin_rad": 0.1013490446357892,
+        "margin_below_0.05_rad": 0,
+        "min_clearance_mm": 19.422499031086645,
+        "warnings": 121,
+        "overlaps": 0
+      },
+      "including_holds": {
+        "frames": 13901,
+        "outside_fk_tolerance": 0,
+        "position_mm": {
+          "median": 7.6768509812467e-07,
+          "p95": 0.0002995622469997025,
+          "max": 0.0009990195826216775
+        },
+        "rotation_rad": {
+          "median": 1.221183512926464e-09,
+          "p95": 2.4254877233716295e-07,
+          "max": 2.1424198538151506e-06
+        },
+        "step_rad": {
+          "median": 0.007577692359685306,
+          "p95": 0.015268906856314123,
+          "max": 0.05947239999205678
+        },
+        "steps_over_0.15_rad": 0,
+        "min_margin_rad": 0.1013490446357892,
+        "margin_below_0.05_rad": 0,
+        "min_clearance_mm": 19.422499031086645,
+        "warnings": 121,
+        "overlaps": 0
+      },
+      "step_change_rad": {
+        "median": 0.00018151563071322485,
+        "p95": 0.0007259169912305016,
+        "max": 0.044901496072038194
+      },
+      "longest_hold_frames": 0,
+      "segments_with_holds": 0,
+      "segments_with_warnings": 2,
+      "last_step_per_nonempty_segment": {
+        "frames": 136,
+        "outside_fk_tolerance": 0,
+        "position_mm": {
+          "median": 1.0534113054065982e-06,
+          "p95": 0.00016057239179311487,
+          "max": 0.0008645835963141099
+        },
+        "rotation_rad": {
+          "median": 1.8832335949457067e-09,
+          "p95": 2.4420900641481314e-07,
+          "max": 1.8298515332512625e-06
+        },
+        "step_rad": {
+          "median": 0.0,
+          "p95": 0.01128881543308241,
+          "max": 0.015629211772529628
+        },
+        "steps_over_0.15_rad": 0,
+        "min_margin_rad": 0.1013490446357892,
+        "margin_below_0.05_rad": 0,
+        "min_clearance_mm": 19.422499031086645,
+        "warnings": 2,
+        "overlaps": 0
+      }
+    },
+    "active": {
+      "requests": 13901,
+      "accepted": 13901,
+      "holds": 0,
+      "blocked_seed": 0,
+      "returned_despite_blocked_seed": 0,
+      "no_solution_including_blocked": 0,
+      "adjusted_accepted": 164,
+      "candidate_warnings": 0,
+      "outcomes": {
+        "accepted": 13901
+      },
+      "solver_reasons": {
+        "clear": 13901
+      },
+      "accepted_only": {
+        "frames": 13901,
+        "outside_fk_tolerance": 0,
+        "position_mm": {
+          "median": 7.062651633877057e-07,
+          "p95": 0.0002995622469997025,
+          "max": 0.0009990195826216775
+        },
+        "rotation_rad": {
+          "median": 1.0892685588034668e-09,
+          "p95": 2.2551892433337804e-07,
+          "max": 2.1424198538151506e-06
+        },
+        "step_rad": {
+          "median": 0.0075831459010240465,
+          "p95": 0.015268906856314123,
+          "max": 0.05947239999205678
+        },
+        "steps_over_0.15_rad": 0,
+        "min_margin_rad": 0.1013490446357892,
+        "margin_below_0.05_rad": 0,
+        "min_clearance_mm": 20.5917383853709,
+        "warnings": 0,
+        "overlaps": 0
+      },
+      "including_holds": {
+        "frames": 13901,
+        "outside_fk_tolerance": 0,
+        "position_mm": {
+          "median": 7.062651633877057e-07,
+          "p95": 0.0002995622469997025,
+          "max": 0.0009990195826216775
+        },
+        "rotation_rad": {
+          "median": 1.0892685588034668e-09,
+          "p95": 2.2551892433337804e-07,
+          "max": 2.1424198538151506e-06
+        },
+        "step_rad": {
+          "median": 0.0075831459010240465,
+          "p95": 0.015268906856314123,
+          "max": 0.05947239999205678
+        },
+        "steps_over_0.15_rad": 0,
+        "min_margin_rad": 0.1013490446357892,
+        "margin_below_0.05_rad": 0,
+        "min_clearance_mm": 20.5917383853709,
+        "warnings": 0,
+        "overlaps": 0
+      },
+      "step_change_rad": {
+        "median": 0.0001815315493641778,
+        "p95": 0.0007271904266620497,
+        "max": 0.044901496072038194
+      },
+      "longest_hold_frames": 0,
+      "segments_with_holds": 0,
+      "segments_with_warnings": 0,
+      "last_step_per_nonempty_segment": {
+        "frames": 136,
+        "outside_fk_tolerance": 0,
+        "position_mm": {
+          "median": 8.959698979792988e-07,
+          "p95": 0.00016057239179311487,
+          "max": 0.0008645835963141099
+        },
+        "rotation_rad": {
+          "median": 1.5705958050986522e-09,
+          "p95": 2.442049274340174e-07,
+          "max": 1.8298515332512625e-06
+        },
+        "step_rad": {
+          "median": 0.0,
+          "p95": 0.01128881543308241,
+          "max": 0.015629211772529628
+        },
+        "steps_over_0.15_rad": 0,
+        "min_margin_rad": 0.1013490446357892,
+        "margin_below_0.05_rad": 0,
+        "min_clearance_mm": 21.445129004602048,
+        "warnings": 0,
+        "overlaps": 0
+      }
+    }
+  }
+}

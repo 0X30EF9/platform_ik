@@ -48,8 +48,12 @@ def align(status_times, command_times):
 class Shadow:
     """One worker. Each candidate starts from the same measured pair, never a prior IK."""
 
-    def __init__(self):
+    def __init__(self, *, active=False):
         self.checker = CollisionChecker()
+        self.active = None
+        if active:
+            from .avoidance import ActiveIK
+            self.active = ActiveIK(checker=self.checker)
         self.arms = [TianxingArmIK(side, refine.URDF) for side in ("left", "right")]
         # Unobserved torso. Both TCPs and all shapes share one rigid root.
         # Use the same arbitrary frame for goals and FK. No world-frame claim.
@@ -66,16 +70,26 @@ class Shadow:
     def _candidate(self, name, solver, measured, targets):
         previous = self.previous.pop(name, None)
         try:
-            pair = [solver(a, seed.copy(), self.gauge, goal.copy()) for a, seed, goal in
-                    zip(self.arms, np.split(measured, 2), targets)]
-            if any(x is None for x in pair):
-                return {"reason": "unsolved"}
-            q = np.asarray(pair, dtype=float)
-            if q.shape != (2, 7) or not np.isfinite(q).all():
+            if name == "active":
+                result = self.active.solve_pair(measured, self.gauge, targets)
+                if result.q is None:
+                    return {"reason": result.reason, "adjusted": False}
+                q = result.q
+            else:
+                pair = [solver(a, seed.copy(), self.gauge, goal.copy()) for a, seed, goal in
+                        zip(self.arms, np.split(measured, 2), targets)]
+                if any(x is None for x in pair):
+                    return {"reason": "unsolved"}
+                q = np.asarray(pair, dtype=float)
+                if q.shape != (2, 7):
+                    return {"reason": "invalid"}
+                q = q.ravel()
+            if q.shape != (14,) or not np.isfinite(q).all():
                 return {"reason": "invalid"}
-            q = q.ravel()
             candidate = self.checker.check(q)
             row = self._residual(q, targets)
+            if name == "active":
+                row["adjusted"] = result.adjusted
             row["delta_rad"] = float(np.max(np.abs(q - measured)))
             row["min_limit_margin_rad"] = min(float(a._limit_margin(v))
                                               for a, v in zip(self.arms, np.split(q, 2)))
@@ -119,6 +133,8 @@ class Shadow:
         row["joint_error_rad"] = float(np.max(np.abs(measured - reference)))
         for name, solver in SOLVERS.items():
             row[name] = self._candidate(name, solver, measured, goals)
+        if self.active is not None:
+            row["active"] = self._candidate("active", None, measured, goals)
         return row
 
 
@@ -138,7 +154,10 @@ def summarize(rows):
     report["measured_vs_reference"] = {
         field: _stats([r[field] for r in paired])
         for field in ("tcp_mm", "rotation_mrad", "joint_error_rad")}
-    for name in SOLVERS:
+    names = list(SOLVERS)
+    if paired and "active" in paired[0]:
+        names.append("active")
+    for name in names:
         candidates = [r[name] for r in paired]
         valid = [r for r in candidates if r["reason"] == "clear"]
         report[name] = {
@@ -151,6 +170,10 @@ def summarize(rows):
                    for field in ("min_limit_margin_rad", "arm_arm_mm", "arm_torso_mm")},
             },
         }
+    if "active" in names:
+        report["active"]["adjusted"] = sum(r["active"].get("adjusted", False) for r in paired)
+        report["active"]["rescued_refined_rejections"] = sum(
+            r["refined"]["reason"] != "clear" and r["active"]["reason"] == "clear" for r in paired)
     both = [r for r in paired if all(r[k]["reason"] == "clear" for k in SOLVERS)]
     report["both_accepted"] = len(both)
     report["paired_tcp_mm"] = {
@@ -163,24 +186,24 @@ def _digest(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def replay(path):
+def replay(path, *, active=False):
     before = _digest(path)
     times, measured = read_feedback(path)
     commands, targets = read_commands(path)
     diagnostics = bag_diagnostics(path)
-    mirrored = arrival_replay(path)
+    mirrored = arrival_replay(path, active=active)
     if before != _digest(path):
         raise ValueError("Source changed during read")
     indices, stale = align(times, commands)
     used = indices >= 0
-    observer = Shadow()
+    observer = Shadow(active=active)
     rows = [observer.observe(q, targets[i] if i >= 0 else None)
             for q, i in zip(measured, indices)]
     return {
         "source": "closed TY2 rosbag, Header.stamp, arm feedback and cmd_ctrl",
         "sha256": before, "urdf_sha256": observer.checker.urdf_sha256,
         "geometry": observer.checker.version, "clearance_mm": CLEARANCE_M * 1000,
-        "solvers": ["tianyi-lm-3.1.0", "refine.solve"],
+        "solvers": ["tianyi-lm-3.1.0", "refine.solve"] + (["ActiveIK"] if active else []),
         "torso_observed": False, "reference": "FK of recorded joint target in common frame",
         "scope": "worse arm per frame, numerical IK only, no hardware execution",
         "diagnostics": diagnostics, "stale_in_overlap": stale,
@@ -219,8 +242,8 @@ def _message(envelope):
 class Stream:
     """Read-only line consumer for an existing, clock-synchronised telemetry mirror."""
 
-    def __init__(self):
-        self.shadow = Shadow()
+    def __init__(self, *, active=False):
+        self.shadow = Shadow(active=active)
         self.latest = {}
         self.references = deque(maxlen=32)
 
@@ -263,9 +286,9 @@ class Stream:
             raise ValueError("Rejected invalid, faulty or unsynchronised telemetry") from error
 
 
-def arrival_replay(path):
+def arrival_replay(path, *, active=False):
     """Exercise the stdin state machine with recorded arrival times, no transport."""
-    mirror = Stream()
+    mirror = Stream(active=active)
     rows, future, rejected = [], 0, 0
     for now, topic, stamp, q in received_samples(path):
         if topic == "/arm/status" and mirror.latest.get("/arm/cmd_ctrl", 0) > stamp:
@@ -280,7 +303,8 @@ def arrival_replay(path):
     if not rows:
         return {"rejected_events": rejected, "status_frames": 0}
     audit = summarize(rows)
-    return {"status_frames": len(rows), "rejected_events": rejected,
+    return {**({"active": audit["active"]} if "active" in audit else {}),
+            "status_frames": len(rows), "rejected_events": rejected,
             "newer_target_already_received": future,
             "paired_frames": audit["paired_frames"], "both_accepted": audit["both_accepted"],
             "paired_tcp_mm": audit["paired_tcp_mm"]}
@@ -291,13 +315,14 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--bag", type=Path, help="Closed .db3 file")
     source.add_argument("--stdin", action="store_true", help="Fresh JSON envelopes, one per line")
+    parser.add_argument("--active", action="store_true", help="Also score guarded active IK")
     parser.add_argument("--output", type=Path, help="Optional summary JSON for a closed bag")
     args = parser.parse_args()
     if args.bag:
         if args.output and (args.output.resolve() == args.bag.resolve()
                             or args.output.suffix.lower() != ".json"):
             parser.error("Use a separate JSON summary destination")
-        report = json.dumps(replay(args.bag), indent=2, allow_nan=False)
+        report = json.dumps(replay(args.bag, active=args.active), indent=2, allow_nan=False)
         if args.output:
             args.output.write_text(report + "\n", encoding="utf-8")
         else:
@@ -305,7 +330,7 @@ def main():
         return
     if args.output:
         parser.error("Stream diagnostics only go to stdout")
-    stream = Stream()
+    stream = Stream(active=args.active)
     while line := sys.stdin.buffer.readline(65537):
         try:
             row = stream.accept(line, time_ns())

@@ -226,7 +226,8 @@ class PairTracker:
         return command
 
 
-def _physics_frame(sim, command, steps, previous, goals, velocity_limits, metrics, tracker):
+def _physics_frame(sim, command, steps, previous, goals, velocity_limits, metrics, tracker,
+                   on_substep):
     """Score all 2 ms samples against the segment between adjacent TCP goals."""
     fraction = np.arange(1, steps + 1) / steps
     start = previous[:, :3, :3]
@@ -243,6 +244,10 @@ def _physics_frame(sim, command, steps, previous, goals, velocity_limits, metric
         sim.step(command)
         if tracker.checker is not None:
             tracker.observe_physics(before, sim.data.qpos)
+        if on_substep is not None:
+            # Diagnostic observers get isolated snapshots, never mutable controller state.
+            on_substep(sim.data.time, sim.data.qpos.copy(), sim.data.qvel.copy(),
+                       sim.data.qacc.copy(), tracker.nominal.copy(), sim.data.ctrl.copy())
         actual[j] = [sim.pose(side) for side in SIDES]
         low, high = sim.model.jnt_range.T
         metrics["measured_margin"].append(min(np.min(sim.data.qpos - low), np.min(high - sim.data.qpos)))
@@ -267,8 +272,28 @@ def _stats(values):
 
 
 def run(refined=True, on_frame=None, *, compensated=None, trajectory=reference,
-        plant_kp_scale=1., initial=DEMO, pose_only=False, checker=None):
-    """Run six seconds from rest. run(False) retains the original baseline."""
+        plant_kp_scale=1., initial=DEMO, pose_only=False, checker=None, active=False,
+        on_substep=None, cycles=1):
+    """Run 6 s cycles from rest, without resetting physics or IK between cycles.
+
+    Active IK always uses the independent path guard. An optional diagnostic
+    callback receives post-step time, q, velocity, acceleration, nominal IK
+    and actuator control. All arrays supplied to that callback are copies.
+    """
+    if type(cycles) is not int or cycles < 1:
+        raise ValueError("cycles must be a positive integer")
+    if active:
+        from .avoidance import ActiveTrajectory
+
+        if not refined or pose_only:
+            raise ValueError("Active tracking requires the refined paired solver")
+        active_ik = ActiveTrajectory(checker=checker)
+        checker = active_ik.checker
+        if checker is None:
+            raise ValueError("Active tracking requires a clearance checker")
+        decisions = dict(adjusted_frames=0, failures=0, reasons={}, cycle_ends=[])
+        nominal_steps, nominal_angles = [], []
+        nominal_margin = command_margin = np.inf
     sim = Simulation()
     if plant_kp_scale != 1.:
         if not np.isfinite(plant_kp_scale) or plant_kp_scale <= 0:
@@ -296,15 +321,46 @@ def run(refined=True, on_frame=None, *, compensated=None, trajectory=reference,
     inverse = solve_pose if pose_only else (solve if refined else _original)
     previous_goals = np.array([sim.pose(side) for side in SIDES])
     previous, last_step = initial.copy(), np.zeros_like(initial)
-    for i in range(1, HZ * DURATION + 1):
+    frames_per_cycle = HZ * DURATION
+    for i in range(1, frames_per_cycle * cycles + 1):
+        t = ((i - 1) % frames_per_cycle + 1) / HZ
         goals = np.array([a.forward(x, body) for a, x in zip(
-            arms, np.split(trajectory(i / HZ), 2))])
-        try:
-            pair = [inverse(a, seed, BODY, target) for a, seed, target in zip(
-                arms, np.split(tracker.nominal.copy(), 2), goals)]
-        except (ValueError, FloatingPointError, OverflowError, np.linalg.LinAlgError):
-            pair = None
+            arms, np.split(trajectory(t), 2))])
+        if active:
+            # Offer only the current goal and pre-step state. A proposed
+            # adjustment is counted only after both guard stages accept it.
+            before, holds = tracker.nominal, tracker.holds
+            try:
+                result = active_ik.solve_pair(before.copy(), BODY.copy(), goals.copy(),
+                                              measured=sim.data.qpos.copy())
+                reason, adjusted = result.reason, result.adjusted
+                if result.q is None:
+                    pair = None
+                elif np.shape(result.q) != (14,) or not np.isfinite(result.q).all():
+                    pair, reason = None, "invalid_pair"
+                else:
+                    pair = np.split(result.q, 2)
+            except (ValueError, TypeError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
+                pair, reason, adjusted = None, "solver_error", False
+            decisions["reasons"][reason] = decisions["reasons"].get(reason, 0) + 1
+            decisions["failures"] += int(pair is None)
+        else:
+            try:
+                pair = [inverse(a, seed, BODY, target) for a, seed, target in zip(
+                    arms, np.split(tracker.nominal.copy(), 2), goals)]
+            except (ValueError, FloatingPointError, OverflowError, np.linalg.LinAlgError):
+                pair = None
         command = tracker.update(pair, sim.data.qpos)
+        if active:
+            decisions["adjusted_frames"] += int(adjusted and tracker.holds == holds)
+            nominal_steps.append(np.max(np.abs(tracker.nominal - before)))
+            nominal_margin = min(nominal_margin, np.min(tracker.nominal - tracker.lo),
+                                 np.min(tracker.hi - tracker.nominal))
+            command_margin = min(command_margin, np.min(command - tracker.lo),
+                                 np.min(tracker.hi - command))
+            nominal_angles.append(1000 * max(
+                Rotation.from_matrix(goal[:3, :3].T @ arm.forward(q, body)[:3, :3]).magnitude()
+                for arm, q, goal in zip(arms, np.split(tracker.nominal, 2), goals)))
         step = command - previous
         metrics["command_step_rad"].append(np.max(np.abs(step)))
         metrics["command_speed_rad_s"].append(HZ * np.max(np.abs(step)))
@@ -312,13 +368,26 @@ def run(refined=True, on_frame=None, *, compensated=None, trajectory=reference,
         metrics["ik_mm"].append(1000 * max(
             np.linalg.norm(goal[:3, 3] - arm.forward(q, body)[:3, 3])
             for arm, q, goal in zip(arms, np.split(tracker.nominal, 2), goals)))
-        _physics_frame(sim, command, nstep, previous_goals, goals, velocity_limits, metrics, tracker)
+        _physics_frame(sim, command, nstep, previous_goals, goals, velocity_limits, metrics,
+                       tracker, on_substep)
         previous, last_step, previous_goals = command, step, goals
+        if active and i % frames_per_cycle == 0:
+            decisions["cycle_ends"].append({
+                "time_s": round(sim.data.time, 5),
+                "nominal_delta_rad": float(np.max(np.abs(tracker.nominal - initial))),
+                "measured_delta_rad": float(np.max(np.abs(sim.data.qpos - initial))),
+            })
         if on_frame is not None and i % 4 == 0:
             on_frame(sim)
+    if active:
+        decisions.update(nominal_step_rad=_stats(nominal_steps), ik_mrad=_stats(nominal_angles),
+                         max_return_axis_delta_rad=float(np.max(np.abs(tracker.nominal - initial))),
+                         min_nominal_margin_rad=float(nominal_margin),
+                         min_command_margin_rad=float(command_margin))
     margin = np.asarray(metrics.pop("measured_margin"))
     return {"frames": i, "pair_holds": tracker.holds, "limited_frames": tracker.limited,
             **({"guard": tracker.guard} if checker is not None else {}),
+            **({"active": decisions} if active else {}),
             "min_measured_margin_rad": float(margin.min()),
             "physics_steps_below_0.05_rad": int(np.count_nonzero(margin < .05)),
             "feedback_limited_frames": tracker.feedback_limited,

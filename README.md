@@ -9,13 +9,21 @@
 | [codex/ubtech-tianyi](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tianyi) | 优必选天轶 TY2 能力框架与仿真 |
 | [codex/ubtech-tiangong](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tiangong) | 优必选天工 2 Pro 遥操作 |
 
+## 主动避碰 IK
+
+[交互对照](evidence/active.html) · [验证方法和适用范围](evidence/ACTIVE.md) · [求解器](ik/tianyi/avoidance.py)
+
+右上臂接近躯干时，求解器沿冗余方向改变肘部姿态，再将解校正到原 TCP 目标。双臂轨迹使用同一目标的数值参考，回程逐渐撤销避碰偏移。候选必须通过关节限位、正运动学、步幅和路径检查。无法通过时整对拒绝。
+
+本地双臂仿真用 `tracking.run(active=True)` 显式开启。只读影子评估可加 `--active` 并列计算原版、精修版与主动避碰版。原始求解器、服务和默认基线不变。当前仅用于离线评估，不能作为实机安全控制。
+
 ## 自碰撞与只读影子验证
 
 打开[两个路径反例](evidence/clearance.html)，拖动滑块查看双臂交叉以及手臂与腰部重叠。详见[实测对照、数据范围与复现命令](evidence/SHADOW.md)。
 
 - [碰撞检查器](ik/tianyi/collision.py)和[路径检查](ik/tianyi/guard.py)覆盖双臂及上躯干。MuJoCo 跟踪可显式启用检查，默认基线不变。胶囊和 20 mm 预警线均未做硬件标定。
 - [影子程序](ik/tianyi/shadow.py)接收闭合录包或已有的只读遥测镜像。本次用历史静态保持反馈复核了 4,758 帧双臂候选。实时状态桥不可达，未下发运动指令。
-- [单臂动态回放](ik/tianyi/command_replay.py)发现新版消除了样本中的小步突跳，但右臂靠近肩部的候选更多。该批目标缺少同步反馈，仅供数值测试。
+- [此前的单臂动态回放](ik/tianyi/command_replay.py)发现精修版消除了样本中的小步突跳，但产生更多靠近躯干的候选。[主动避碰回放](ik/tianyi/active_replay.py)在可执行的连续片段中将预警次数从 121 降至 0。该批目标缺少同步反馈，仅供数值测试。
 
 ## 数据约定
 
@@ -106,7 +114,7 @@ Mink 1.1.0 与 Pink 4.4.0 是微分 IK，此处迭代到单点目标。两者同
 
 ## 与开源实现相比尚缺什么
 
-1. **求解过程中的碰撞约束。** 天轶已有独立的双臂及臂躯干路径检查。左右臂仍独立求解，几何未经实测标定，尚未在联合求解时主动避碰。Mink 支持几何体间碰撞规避和速度约束，Pink 支持自碰撞屏障。[Mink 上游](https://github.com/kevinzakka/mink) · [Pink 屏障](https://stephane-caron.github.io/pink/barriers.html)
+1. **多任务联合约束。** 天轶已实现局部主动避碰和双臂路径检查。胶囊尚未实测标定，冗余方向受限时不保证能找到可行解。Mink 支持几何体间碰撞规避和速度约束，Pink 支持自碰撞屏障。[Mink 上游](https://github.com/kevinzakka/mink) · [Pink 屏障](https://stephane-caron.github.io/pink/barriers.html)
 2. **求解耗时的上界。** 本机 Mink 多初值 P95 更短。天轶仍按顺序重试，缺乏按控制周期截止的机制。TRAC-IK 的并发求解与超时机制可作设计参考。[MoveIt 的 TRAC-IK 文档](https://moveit.picknik.ai/main/doc/how_to_guides/trac_ik/trac_ik_tutorial.html)
 3. **整条轨迹的优化。** 当前补偿器只使用历史采样，无法预判前方障碍。cuRobo 能并行优化多条候选轨迹，并同时考虑碰撞与平滑度。此处只核对了 TRAC-IK 和 cuRobo 的上游资料，未做 TY2 数值跑分。[cuRobo 运动规划](https://nvlabs.github.io/curobo/latest/getting-started/motion_planning.html)
 

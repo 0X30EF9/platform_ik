@@ -1,0 +1,1234 @@
+{
+  "scope": "Synthetic TY2 base_footprint to both TCPs. Each run starts at rest, with no transfer to the initial pose. Ideal encoders and gravity compensation. Uncalibrated capsules, no contact dynamics, payload, or hardware validation.",
+  "model": "ty2-upper-capsules-v1",
+  "urdf_sha256": "f5ee6e4cacac7cdd064bc381ac6e8684ed03e2f74ebcf5083970a37cbf48a8fa",
+  "versions": {
+    "solver": "tianyi-lm-3.1.0",
+    "mujoco": "3.3.7",
+    "numpy": "2.3.5"
+  },
+  "torso_rad": [
+    0.1,
+    0.15,
+    -0.18,
+    0.16
+  ],
+  "duration_s": 6,
+  "command_hz": 50,
+  "physics_step_s": 0.002,
+  "guard_clearance_mm": 20.0,
+  "methods": "Passive uses independent refined arm solves. Active uses paired IK and a causal reference posture from the same goals and initial state. Both use the same compensation and review nominal, commanded and held segments from measured angles plus every simulated substep. Any failed hold or unverified physical segment aborts the run.",
+  "metrics": "All errors include held frames and take the worse arm. IK uses the last accepted nominal pair. Tracking is frame-end TCP error. Substep tracking uses linear translation and shortest-arc orientation between goals. Guard minima are sampled capsule distances. Adjustments count only accepted proposals. Reasons count all solver outcomes. Speed, acceleration and effort use the maximum absolute axis value or fraction of its URDF limit.",
+  "clear_paths": {
+    "reference": {
+      "initial_rad": [
+        -0.46,
+        0.63,
+        0.24,
+        -1.2,
+        0.4,
+        0.18,
+        -0.21,
+        -0.53,
+        -0.74,
+        -0.27,
+        -1.3,
+        -0.35,
+        0.19,
+        0.29
+      ],
+      "unchanged_tracking_and_guard": true,
+      "passive": {
+        "frames": 300,
+        "pair_holds": 0,
+        "limited_frames": 0,
+        "guard": {
+          "checks": 1200,
+          "nominal_rejections": 0,
+          "command_rejections": 0,
+          "hold_reviews": 0,
+          "reasons": {},
+          "physics_segments": 3000,
+          "sampled_arm_arm_min_mm": 162.77999999999997,
+          "sampled_arm_torso_min_mm": 51.71080818731194
+        },
+        "min_measured_margin_rad": 0.5986601182971165,
+        "physics_steps_below_0.05_rad": 0,
+        "feedback_limited_frames": 0,
+        "lead_limited_frames": 0,
+        "simulation_s": 6.0,
+        "final_tracking_mm": 0.001523936849257928,
+        "final_speed_rad_s": 0.0011845315963857597,
+        "ik_mm": {
+          "mean": 0.000102029504015683,
+          "p95": 0.0007809232421274602,
+          "max": 0.0009869705345568656
+        },
+        "tracking_mm": {
+          "mean": 0.002428653967548369,
+          "p95": 0.003428454701575016,
+          "max": 0.01886143289388281
+        },
+        "tracking_mrad": {
+          "mean": 0.011253855559810021,
+          "p95": 0.01781290655211265,
+          "max": 0.05352183616078483
+        },
+        "substep_tracking_mm": {
+          "mean": 0.025535138961424085,
+          "p95": 0.05698532387613558,
+          "max": 0.06430668988818246
+        },
+        "substep_tracking_mrad": {
+          "mean": 0.1657622014506662,
+          "p95": 0.3734811172373141,
+          "max": 0.4602647615917478
+        },
+        "command_step_rad": {
+          "mean": 0.0033770016096821578,
+          "p95": 0.006194870074499517,
+          "max": 0.006410741494788402
+        },
+        "command_speed_rad_s": {
+          "mean": 0.16885008048410788,
+          "p95": 0.30974350372497583,
+          "max": 0.3205370747394201
+        },
+        "command_accel_rad_s2": {
+          "mean": 0.25338643651912157,
+          "p95": 0.4635070878679145,
+          "max": 0.48250434989370594
+        },
+        "joint_speed_rad_s": {
+          "mean": 0.1688819048433318,
+          "p95": 0.3146438005592292,
+          "max": 0.36830498709484333
+        },
+        "joint_accel_rad_s2": {
+          "mean": 9.384499253390159,
+          "p95": 18.313822432405722,
+          "max": 29.8041409870919
+        },
+        "speed_fraction": {
+          "mean": 0.022013416919079296,
+          "p95": 0.0437005278554485,
+          "max": 0.05115347042983935
+        },
+        "effort_fraction": {
+          "mean": 0.08894513034391598,
+          "p95": 0.10627763016562962,
+          "max": 0.11163645258836877
+        }
+      },
+      "active": {
+        "frames": 300,
+        "pair_holds": 0,
+        "limited_frames": 0,
+        "guard": {
+          "checks": 1200,
+          "nominal_rejections": 0,
+          "command_rejections": 0,
+          "hold_reviews": 0,
+          "reasons": {},
+          "physics_segments": 3000,
+          "sampled_arm_arm_min_mm": 162.77999999999997,
+          "sampled_arm_torso_min_mm": 51.71080818731194
+        },
+        "active": {
+          "adjusted_frames": 0,
+          "failures": 0,
+          "reasons": {
+            "clear": 300
+          },
+          "cycle_ends": [
+            {
+              "time_s": 6.0,
+              "nominal_delta_rad": 0.01564556203498646,
+              "measured_delta_rad": 0.015642827761926603
+            }
+          ],
+          "nominal_step_rad": {
+            "mean": 0.003374536960591165,
+            "p95": 0.006206472216630297,
+            "max": 0.006406645701901137
+          },
+          "ik_mrad": {
+            "mean": 0.0003412463814474296,
+            "p95": 0.0026995981566270907,
+            "max": 0.004366587014251699
+          },
+          "max_return_axis_delta_rad": 0.01564556203498646,
+          "min_nominal_margin_rad": 0.5986627404078251,
+          "min_command_margin_rad": 0.5986004243437157
+        },
+        "min_measured_margin_rad": 0.5986601182971165,
+        "physics_steps_below_0.05_rad": 0,
+        "feedback_limited_frames": 0,
+        "lead_limited_frames": 0,
+        "simulation_s": 6.0,
+        "final_tracking_mm": 0.001523936849257928,
+        "final_speed_rad_s": 0.0011845315963857597,
+        "ik_mm": {
+          "mean": 0.000102029504015683,
+          "p95": 0.0007809232421274602,
+          "max": 0.0009869705345568656
+        },
+        "tracking_mm": {
+          "mean": 0.002428653967548369,
+          "p95": 0.003428454701575016,
+          "max": 0.01886143289388281
+        },
+        "tracking_mrad": {
+          "mean": 0.011253855559810021,
+          "p95": 0.01781290655211265,
+          "max": 0.05352183616078483
+        },
+        "substep_tracking_mm": {
+          "mean": 0.025535138961424085,
+          "p95": 0.05698532387613558,
+          "max": 0.06430668988818246
+        },
+        "substep_tracking_mrad": {
+          "mean": 0.1657622014506662,
+          "p95": 0.3734811172373141,
+          "max": 0.4602647615917478
+        },
+        "command_step_rad": {
+          "mean": 0.0033770016096821578,
+          "p95": 0.006194870074499517,
+          "max": 0.006410741494788402
+        },
+        "command_speed_rad_s": {
+          "mean": 0.16885008048410788,
+          "p95": 0.30974350372497583,
+          "max": 0.3205370747394201
+        },
+        "command_accel_rad_s2": {
+          "mean": 0.25338643651912157,
+          "p95": 0.4635070878679145,
+          "max": 0.48250434989370594
+        },
+        "joint_speed_rad_s": {
+          "mean": 0.1688819048433318,
+          "p95": 0.3146438005592292,
+          "max": 0.36830498709484333
+        },
+        "joint_accel_rad_s2": {
+          "mean": 9.384499253390159,
+          "p95": 18.313822432405722,
+          "max": 29.8041409870919
+        },
+        "speed_fraction": {
+          "mean": 0.022013416919079296,
+          "p95": 0.0437005278554485,
+          "max": 0.05115347042983935
+        },
+        "effort_fraction": {
+          "mean": 0.08894513034391598,
+          "p95": 0.10627763016562962,
+          "max": 0.11163645258836877
+        }
+      }
+    },
+    "mixed": {
+      "initial_rad": [
+        -0.46,
+        0.63,
+        0.24,
+        -1.2,
+        0.4,
+        0.18,
+        -0.21,
+        -0.53,
+        -0.74,
+        -0.27,
+        -1.3,
+        -0.35,
+        0.19,
+        0.29
+      ],
+      "unchanged_tracking_and_guard": true,
+      "passive": {
+        "frames": 300,
+        "pair_holds": 0,
+        "limited_frames": 0,
+        "guard": {
+          "checks": 1200,
+          "nominal_rejections": 0,
+          "command_rejections": 0,
+          "hold_reviews": 0,
+          "reasons": {},
+          "physics_segments": 3000,
+          "sampled_arm_arm_min_mm": 162.77999999999997,
+          "sampled_arm_torso_min_mm": 61.740730313863594
+        },
+        "min_measured_margin_rad": 0.6952869796645245,
+        "physics_steps_below_0.05_rad": 0,
+        "feedback_limited_frames": 0,
+        "lead_limited_frames": 0,
+        "simulation_s": 6.0,
+        "final_tracking_mm": 0.005543645033356304,
+        "final_speed_rad_s": 0.003118953563637937,
+        "ik_mm": {
+          "mean": 4.430642528612404e-05,
+          "p95": 0.00041049926288601795,
+          "max": 0.0009461860490954086
+        },
+        "tracking_mm": {
+          "mean": 0.018539418544864978,
+          "p95": 0.040004460308237594,
+          "max": 0.06668703860226421
+        },
+        "tracking_mrad": {
+          "mean": 0.05340809504621407,
+          "p95": 0.10233286269024694,
+          "max": 0.1417701198071023
+        },
+        "substep_tracking_mm": {
+          "mean": 0.05667492378463018,
+          "p95": 0.14914430163812467,
+          "max": 0.19798730671659145
+        },
+        "substep_tracking_mrad": {
+          "mean": 0.2991281839365535,
+          "p95": 0.830168001626917,
+          "max": 1.1444271364915746
+        },
+        "command_step_rad": {
+          "mean": 0.005716422273042933,
+          "p95": 0.01143718769764952,
+          "max": 0.013046514852635749
+        },
+        "command_speed_rad_s": {
+          "mean": 0.28582111365214674,
+          "p95": 0.571859384882476,
+          "max": 0.6523257426317874
+        },
+        "command_accel_rad_s2": {
+          "mean": 0.8663487872561522,
+          "p95": 1.979151870809909,
+          "max": 2.11652366259113
+        },
+        "joint_speed_rad_s": {
+          "mean": 0.2863178788139923,
+          "p95": 0.574693942037865,
+          "max": 0.7301431600327724
+        },
+        "joint_accel_rad_s2": {
+          "mean": 15.97544543562976,
+          "p95": 32.14162829041741,
+          "max": 59.969023744715415
+        },
+        "speed_fraction": {
+          "mean": 0.03902665354172618,
+          "p95": 0.07881401838824197,
+          "max": 0.10140877222677394
+        },
+        "effort_fraction": {
+          "mean": 0.10051637986810417,
+          "p95": 0.12017686283811907,
+          "max": 0.13367129941007125
+        }
+      },
+      "active": {
+        "frames": 300,
+        "pair_holds": 0,
+        "limited_frames": 0,
+        "guard": {
+          "checks": 1200,
+          "nominal_rejections": 0,
+          "command_rejections": 0,
+          "hold_reviews": 0,
+          "reasons": {},
+          "physics_segments": 3000,
+          "sampled_arm_arm_min_mm": 162.77999999999997,
+          "sampled_arm_torso_min_mm": 61.740730313863594
+        },
+        "active": {
+          "adjusted_frames": 0,
+          "failures": 0,
+          "reasons": {
+            "clear": 300
+          },
+          "cycle_ends": [
+            {
+              "time_s": 6.0,
+              "nominal_delta_rad": 0.013992409313912768,
+              "measured_delta_rad": 0.013987083049038673
+            }
+          ],
+          "nominal_step_rad": {
+            "mean": 0.005678467440242793,
+            "p95": 0.011281162327357647,
+            "max": 0.01297966592272004
+          },
+          "ik_mrad": {
+            "mean": 0.00014104749636443444,
+            "p95": 0.000858249564072087,
+            "max": 0.004798206414418429
+          },
+          "max_return_axis_delta_rad": 0.013992409313912768,
+          "min_nominal_margin_rad": 0.6953393432775254,
+          "min_command_margin_rad": 0.6949720435713074
+        },
+        "min_measured_margin_rad": 0.6952869796645245,
+        "physics_steps_below_0.05_rad": 0,
+        "feedback_limited_frames": 0,
+        "lead_limited_frames": 0,
+        "simulation_s": 6.0,
+        "final_tracking_mm": 0.005543645033356304,
+        "final_speed_rad_s": 0.003118953563637937,
+        "ik_mm": {
+          "mean": 4.430642528612404e-05,
+          "p95": 0.00041049926288601795,
+          "max": 0.0009461860490954086
+        },
+        "tracking_mm": {
+          "mean": 0.018539418544864978,
+          "p95": 0.040004460308237594,
+          "max": 0.06668703860226421
+        },
+        "tracking_mrad": {
+          "mean": 0.05340809504621407,
+          "p95": 0.10233286269024694,
+          "max": 0.1417701198071023
+        },
+        "substep_tracking_mm": {
+          "mean": 0.05667492378463018,
+          "p95": 0.14914430163812467,
+          "max": 0.19798730671659145
+        },
+        "substep_tracking_mrad": {
+          "mean": 0.2991281839365535,
+          "p95": 0.830168001626917,
+          "max": 1.1444271364915746
+        },
+        "command_step_rad": {
+          "mean": 0.005716422273042933,
+          "p95": 0.01143718769764952,
+          "max": 0.013046514852635749
+        },
+        "command_speed_rad_s": {
+          "mean": 0.28582111365214674,
+          "p95": 0.571859384882476,
+          "max": 0.6523257426317874
+        },
+        "command_accel_rad_s2": {
+          "mean": 0.8663487872561522,
+          "p95": 1.979151870809909,
+          "max": 2.11652366259113
+        },
+        "joint_speed_rad_s": {
+          "mean": 0.2863178788139923,
+          "p95": 0.574693942037865,
+          "max": 0.7301431600327724
+        },
+        "joint_accel_rad_s2": {
+          "mean": 15.97544543562976,
+          "p95": 32.14162829041741,
+          "max": 59.969023744715415
+        },
+        "speed_fraction": {
+          "mean": 0.03902665354172618,
+          "p95": 0.07881401838824197,
+          "max": 0.10140877222677394
+        },
+        "effort_fraction": {
+          "mean": 0.10051637986810417,
+          "p95": 0.12017686283811907,
+          "max": 0.13367129941007125
+        }
+      }
+    },
+    "stop_start": {
+      "initial_rad": [
+        -0.46,
+        0.63,
+        0.24,
+        -1.2,
+        0.4,
+        0.18,
+        -0.21,
+        -0.53,
+        -0.74,
+        -0.27,
+        -1.3,
+        -0.35,
+        0.19,
+        0.29
+      ],
+      "unchanged_tracking_and_guard": true,
+      "passive": {
+        "frames": 300,
+        "pair_holds": 0,
+        "limited_frames": 0,
+        "guard": {
+          "checks": 1199,
+          "nominal_rejections": 0,
+          "command_rejections": 0,
+          "hold_reviews": 0,
+          "reasons": {},
+          "physics_segments": 3000,
+          "sampled_arm_arm_min_mm": 162.77999999999997,
+          "sampled_arm_torso_min_mm": 68.66658810773227
+        },
+        "min_measured_margin_rad": 0.6813500242395614,
+        "physics_steps_below_0.05_rad": 0,
+        "feedback_limited_frames": 0,
+        "lead_limited_frames": 0,
+        "simulation_s": 6.0,
+        "final_tracking_mm": 4.2983288443068275e-06,
+        "final_speed_rad_s": 6.883911715918462e-08,
+        "ik_mm": {
+          "mean": 3.725385187738361e-05,
+          "p95": 0.0003087179091237985,
+          "max": 0.0009137811866632231
+        },
+        "tracking_mm": {
+          "mean": 0.006890301874421447,
+          "p95": 0.026378963038591614,
+          "max": 0.08419359601857439
+        },
+        "tracking_mrad": {
+          "mean": 0.019511865177212765,
+          "p95": 0.07002865536169015,
+          "max": 0.21572497789886014
+        },
+        "substep_tracking_mm": {
+          "mean": 0.029418797465779568,
+          "p95": 0.0897737332990088,
+          "max": 0.10538381997051019
+        },
+        "substep_tracking_mrad": {
+          "mean": 0.14079337341728204,
+          "p95": 0.4651874661297156,
+          "max": 0.5283635935280562
+        },
+        "command_step_rad": {
+          "mean": 0.003007975214853919,
+          "p95": 0.007040283678938686,
+          "max": 0.007090921198590783
+        },
+        "command_speed_rad_s": {
+          "mean": 0.15039876074269595,
+          "p95": 0.3520141839469343,
+          "max": 0.35454605992953914
+        },
+        "command_accel_rad_s2": {
+          "mean": 0.2500088203432096,
+          "p95": 0.55306859458229,
+          "max": 0.9708828249385681
+        },
+        "joint_speed_rad_s": {
+          "mean": 0.15013024786741178,
+          "p95": 0.36827956524782823,
+          "max": 0.39348346240579024
+        },
+        "joint_accel_rad_s2": {
+          "mean": 8.034574588635381,
+          "p95": 21.06540405401678,
+          "max": 32.8304318458242
+        },
+        "speed_fraction": {
+          "mean": 0.017060562510794557,
+          "p95": 0.04184995059634412,
+          "max": 0.0447140298188398
+        },
+        "effort_fraction": {
+          "mean": 0.10809838092888689,
+          "p95": 0.1229481658408218,
+          "max": 0.1348286298233313
+        }
+      },
+      "active": {
+        "frames": 300,
+        "pair_holds": 0,
+        "limited_frames": 0,
+        "guard": {
+          "checks": 1199,
+          "nominal_rejections": 0,
+          "command_rejections": 0,
+          "hold_reviews": 0,
+          "reasons": {},
+          "physics_segments": 3000,
+          "sampled_arm_arm_min_mm": 162.77999999999997,
+          "sampled_arm_torso_min_mm": 68.66658810773227
+        },
+        "active": {
+          "adjusted_frames": 0,
+          "failures": 0,
+          "reasons": {
+            "clear": 300
+          },
+          "cycle_ends": [
+            {
+              "time_s": 6.0,
+              "nominal_delta_rad": 0.0005395748212984608,
+              "measured_delta_rad": 0.0005395762601258514
+            }
+          ],
+          "nominal_step_rad": {
+            "mean": 0.0030003008814335676,
+            "p95": 0.007036458273482593,
+            "max": 0.007082980079306078
+          },
+          "ik_mrad": {
+            "mean": 8.996682259485634e-05,
+            "p95": 0.0007586808515562441,
+            "max": 0.002180867562196484
+          },
+          "max_return_axis_delta_rad": 0.0005395748212984608,
+          "min_nominal_margin_rad": 0.6813593657697308,
+          "min_command_margin_rad": 0.6813315707979514
+        },
+        "min_measured_margin_rad": 0.6813500242395614,
+        "physics_steps_below_0.05_rad": 0,
+        "feedback_limited_frames": 0,
+        "lead_limited_frames": 0,
+        "simulation_s": 6.0,
+        "final_tracking_mm": 4.2983288443068275e-06,
+        "final_speed_rad_s": 6.883911715918462e-08,
+        "ik_mm": {
+          "mean": 3.725385187738361e-05,
+          "p95": 0.0003087179091237985,
+          "max": 0.0009137811866632231
+        },
+        "tracking_mm": {
+          "mean": 0.006890301874421447,
+          "p95": 0.026378963038591614,
+          "max": 0.08419359601857439
+        },
+        "tracking_mrad": {
+          "mean": 0.019511865177212765,
+          "p95": 0.07002865536169015,
+          "max": 0.21572497789886014
+        },
+        "substep_tracking_mm": {
+          "mean": 0.029418797465779568,
+          "p95": 0.0897737332990088,
+          "max": 0.10538381997051019
+        },
+        "substep_tracking_mrad": {
+          "mean": 0.14079337341728204,
+          "p95": 0.4651874661297156,
+          "max": 0.5283635935280562
+        },
+        "command_step_rad": {
+          "mean": 0.003007975214853919,
+          "p95": 0.007040283678938686,
+          "max": 0.007090921198590783
+        },
+        "command_speed_rad_s": {
+          "mean": 0.15039876074269595,
+          "p95": 0.3520141839469343,
+          "max": 0.35454605992953914
+        },
+        "command_accel_rad_s2": {
+          "mean": 0.2500088203432096,
+          "p95": 0.55306859458229,
+          "max": 0.9708828249385681
+        },
+        "joint_speed_rad_s": {
+          "mean": 0.15013024786741178,
+          "p95": 0.36827956524782823,
+          "max": 0.39348346240579024
+        },
+        "joint_accel_rad_s2": {
+          "mean": 8.034574588635381,
+          "p95": 21.06540405401678,
+          "max": 32.8304318458242
+        },
+        "speed_fraction": {
+          "mean": 0.017060562510794557,
+          "p95": 0.04184995059634412,
+          "max": 0.0447140298188398
+        },
+        "effort_fraction": {
+          "mean": 0.10809838092888689,
+          "p95": 0.1229481658408218,
+          "max": 0.1348286298233313
+        }
+      }
+    }
+  },
+  "right_shoulder": {
+    "initial_rad": [
+      -0.46,
+      0.63,
+      0.24,
+      -1.2,
+      0.4,
+      0.18,
+      -0.21,
+      0.0,
+      0.0,
+      0.0,
+      -1.2,
+      0.0,
+      0.2,
+      0.0
+    ],
+    "motion": "Left TCP stationary. Right shoulder roll in the FK generator follows a raised cosine from 0 to 0.11 rad and back. Only the current TCP goals are supplied. The midpoint FK generator angles are not commanded.",
+    "generator_midpoint_pair": [
+      "shoulder_yaw_r_link/upper",
+      "waist_yaw_link/shoulders"
+    ],
+    "generator_midpoint_clearance_mm": 15.170285752694967,
+    "audit": "Unguarded reference uses independent refined IK with compensation and NO clearance gating, for comparison only. Every method gets a post-run arm-torso check of the 3000 simulated poses. Peak values are signed at maximum absolute magnitude. Traces show nominal IK and frame-end actuator control for the peak axis. Frames and steps start at 1, initial pose at 0. Nominal rates use finite differences at 50 Hz starting from rest.",
+    "unguarded_reference": {
+      "frames": 300,
+      "pair_holds": 0,
+      "limited_frames": 0,
+      "min_measured_margin_rad": 0.16565382288979005,
+      "physics_steps_below_0.05_rad": 0,
+      "feedback_limited_frames": 0,
+      "lead_limited_frames": 0,
+      "simulation_s": 6.0,
+      "final_tracking_mm": 0.00012020702664393345,
+      "final_speed_rad_s": 0.0002499291712819731,
+      "ik_mm": {
+        "mean": 0.00015026327534826096,
+        "p95": 0.00029890132200863294,
+        "max": 0.00030051025771367
+      },
+      "tracking_mm": {
+        "mean": 0.00040608362065711723,
+        "p95": 0.0005022451994400609,
+        "max": 0.008854214874574953
+      },
+      "tracking_mrad": {
+        "mean": 0.0010301662475448719,
+        "p95": 0.0010784874161177582,
+        "max": 0.016744026271951984
+      },
+      "substep_tracking_mm": {
+        "mean": 0.0026033332600802913,
+        "p95": 0.006922001880918315,
+        "max": 0.010051001296006886
+      },
+      "substep_tracking_mrad": {
+        "mean": 0.01661624156944441,
+        "p95": 0.039741164495371045,
+        "max": 0.04308282583281559
+      },
+      "command_step_rad": {
+        "mean": 0.0006412373772089314,
+        "p95": 0.001004093357859869,
+        "max": 0.001007271601457041
+      },
+      "command_speed_rad_s": {
+        "mean": 0.032061868860446575,
+        "p95": 0.05020466789299346,
+        "max": 0.05036358007285205
+      },
+      "command_accel_rad_s2": {
+        "mean": 0.03371572539023987,
+        "p95": 0.05265139066956399,
+        "max": 0.09755191709355342
+      },
+      "joint_speed_rad_s": {
+        "mean": 0.03204861585605347,
+        "p95": 0.05204528419384156,
+        "max": 0.053611624923055844
+      },
+      "joint_accel_rad_s2": {
+        "mean": 0.8587346252149765,
+        "p95": 1.5342609537305296,
+        "max": 2.1171993717275943
+      },
+      "speed_fraction": {
+        "mean": 0.0026707198619555024,
+        "p95": 0.004337107016153463,
+        "max": 0.004467635410254653
+      },
+      "effort_fraction": {
+        "mean": 0.09526679925603315,
+        "p95": 0.09526679925603322,
+        "max": 0.09526679925604833
+      },
+      "post_run": {
+        "post_step_arm_torso_min_mm": 16.409055099986137,
+        "post_steps_at_or_below_20mm": 1351,
+        "max_measured_return_delta_rad": 5.096000454011689e-07,
+        "max_nominal_return_delta_rad": 7.879573575451861e-08,
+        "max_nominal_speed_rad_s": 0.05033818030885859,
+        "max_nominal_accel_rad_s2": 0.05271136179332836,
+        "peak_speed_rad_s": {
+          "axis": "shoulder_roll_r_joint",
+          "value": -0.053611624923055844,
+          "time_s": 4.506,
+          "frame": 226,
+          "step_in_frame": 3,
+          "first_trace_frame": 223,
+          "nominal_trace_rad": [
+            0.05008708614353551,
+            0.04908076734487615,
+            0.04807400563259918,
+            0.047067242626519575,
+            0.046060919948767466,
+            0.0450554790298875
+          ],
+          "control_trace_rad": [
+            0.04878260852156201,
+            0.0477753381693059,
+            0.04676819753161206,
+            0.04576162839672456,
+            0.04475607230385477,
+            0.04375197034930965
+          ]
+        },
+        "peak_accel_rad_s2": {
+          "axis": "shoulder_roll_r_joint",
+          "value": -2.1171993717275943,
+          "time_s": 4.422,
+          "frame": 222,
+          "step_in_frame": 1,
+          "first_trace_frame": 219,
+          "nominal_trace_rad": [
+            0.054099110733668784,
+            0.05309897296230082,
+            0.05209662969461472,
+            0.05109252060478768,
+            0.05008708614353551,
+            0.04908076734487615
+          ],
+          "control_trace_rad": [
+            0.052804153449487336,
+            0.05180078031807228,
+            0.050795771134499464,
+            0.04978956674489418,
+            0.04878260852156201,
+            0.0477753381693059
+          ]
+        }
+      }
+    },
+    "passive": {
+      "frames": 300,
+      "pair_holds": 136,
+      "limited_frames": 0,
+      "guard": {
+        "checks": 1407,
+        "nominal_rejections": 135,
+        "command_rejections": 1,
+        "hold_reviews": 136,
+        "reasons": {
+          "arm_torso_margin": 136
+        },
+        "physics_segments": 3000,
+        "sampled_arm_arm_min_mm": 162.77999999999997,
+        "sampled_arm_torso_min_mm": 20.012597749186067
+      },
+      "min_measured_margin_rad": 0.20640426354682764,
+      "physics_steps_below_0.05_rad": 0,
+      "feedback_limited_frames": 0,
+      "lead_limited_frames": 0,
+      "simulation_s": 6.0,
+      "final_tracking_mm": 0.00012020702655379837,
+      "final_speed_rad_s": 0.0002499291712442602,
+      "ik_mm": {
+        "mean": 6.575269500538514,
+        "p95": 21.93209797249943,
+        "max": 22.284649091671792
+      },
+      "tracking_mm": {
+        "mean": 6.289988504286065,
+        "p95": 21.283202167440667,
+        "max": 21.63575896864013
+      },
+      "tracking_mrad": {
+        "mean": 13.590073559318968,
+        "p95": 45.97252411265806,
+        "max": 46.73373220227622
+      },
+      "substep_tracking_mm": {
+        "mean": 6.290709506465773,
+        "p95": 21.320758678324633,
+        "max": 21.63575896864013
+      },
+      "substep_tracking_mrad": {
+        "mean": 13.597286299012392,
+        "p95": 46.05361242974663,
+        "max": 46.73373220227622
+      },
+      "command_step_rad": {
+        "mean": 0.000371688118646964,
+        "p95": 0.0010034200651532273,
+        "max": 0.002742353997962306
+      },
+      "command_speed_rad_s": {
+        "mean": 0.0185844059323482,
+        "p95": 0.05017100325766136,
+        "max": 0.1371176998981153
+      },
+      "command_accel_rad_s2": {
+        "mean": 0.08837822606209404,
+        "p95": 0.06107356880727496,
+        "max": 3.8052405822245823
+      },
+      "joint_speed_rad_s": {
+        "mean": 0.018465267122615626,
+        "p95": 0.05163802381578987,
+        "max": 0.09587321776422375
+      },
+      "joint_accel_rad_s2": {
+        "mean": 0.5185818701793612,
+        "p95": 1.5236382125811443,
+        "max": 9.156613172131376
+      },
+      "speed_fraction": {
+        "mean": 0.0015389551761516129,
+        "p95": 0.004303168651315823,
+        "max": 0.007989434813685312
+      },
+      "effort_fraction": {
+        "mean": 0.09526679925603315,
+        "p95": 0.09526679925603322,
+        "max": 0.09526679925604833
+      },
+      "post_run": {
+        "post_step_arm_torso_min_mm": 20.012597749186067,
+        "post_steps_at_or_below_20mm": 0,
+        "max_measured_return_delta_rad": 5.330729205025412e-07,
+        "max_nominal_return_delta_rad": 3.789378686885273e-08,
+        "max_nominal_speed_rad_s": 0.05033818030885859,
+        "max_nominal_accel_rad_s2": 4.987444906415991,
+        "peak_speed_rad_s": {
+          "axis": "shoulder_roll_r_joint",
+          "value": -0.09587321776422375,
+          "time_s": 4.408,
+          "frame": 221,
+          "step_in_frame": 4,
+          "first_trace_frame": 218,
+          "nominal_trace_rad": [
+            0.05509657098008556,
+            0.05409908724849745,
+            0.053098949481056215,
+            0.052096606213555545,
+            0.05109249712390619,
+            0.0500870626628446
+          ],
+          "control_trace_rad": [
+            0.05509361388173904,
+            0.05362649694528376,
+            0.05088414294732145,
+            0.04899263734077157,
+            0.04862322796711152,
+            0.048962107169906226
+          ]
+        },
+        "peak_accel_rad_s2": {
+          "axis": "shoulder_roll_r_joint",
+          "value": -9.156613172131376,
+          "time_s": 4.382,
+          "frame": 220,
+          "step_in_frame": 1,
+          "first_trace_frame": 217,
+          "nominal_trace_rad": [
+            0.05409907674910727,
+            0.05509657098008556,
+            0.05409908724849745,
+            0.053098949481056215,
+            0.052096606213555545,
+            0.05109249712390619
+          ],
+          "control_trace_rad": [
+            0.05539512425232181,
+            0.05509361388173904,
+            0.05362649694528376,
+            0.05088414294732145,
+            0.04899263734077157,
+            0.04862322796711152
+          ]
+        }
+      }
+    },
+    "active": {
+      "frames": 300,
+      "pair_holds": 0,
+      "limited_frames": 0,
+      "guard": {
+        "checks": 1200,
+        "nominal_rejections": 0,
+        "command_rejections": 0,
+        "hold_reviews": 0,
+        "reasons": {},
+        "physics_segments": 3000,
+        "sampled_arm_arm_min_mm": 162.77999999999997,
+        "sampled_arm_torso_min_mm": 22.102287737177317
+      },
+      "active": {
+        "adjusted_frames": 264,
+        "failures": 0,
+        "reasons": {
+          "clear": 300
+        },
+        "cycle_ends": [
+          {
+            "time_s": 6.0,
+            "nominal_delta_rad": 7.879573575451861e-08,
+            "measured_delta_rad": 5.097825400270495e-07
+          }
+        ],
+        "nominal_step_rad": {
+          "mean": 0.0009415109183192616,
+          "p95": 0.0015581340829968066,
+          "max": 0.0015627174154841939
+        },
+        "ik_mrad": {
+          "mean": 2.705499487961625e-07,
+          "p95": 2.078929935210364e-06,
+          "max": 5.677001664174687e-06
+        },
+        "max_return_axis_delta_rad": 7.879573575451861e-08,
+        "min_nominal_margin_rad": 0.23035837488712174,
+        "min_command_margin_rad": 0.2303573143962043
+      },
+      "min_measured_margin_rad": 0.2303585084335837,
+      "physics_steps_below_0.05_rad": 0,
+      "feedback_limited_frames": 0,
+      "lead_limited_frames": 0,
+      "simulation_s": 6.0,
+      "final_tracking_mm": 0.0001218842714424348,
+      "final_speed_rad_s": 0.0002499375003985394,
+      "ik_mm": {
+        "mean": 1.8168335668916454e-06,
+        "p95": 1.4453587862018569e-05,
+        "max": 4.2922084331465795e-05
+      },
+      "tracking_mm": {
+        "mean": 0.0005326450080615297,
+        "p95": 0.0017243485739581023,
+        "max": 0.008854214874574953
+      },
+      "tracking_mrad": {
+        "mean": 0.0013077395845014477,
+        "p95": 0.0035811868284748795,
+        "max": 0.016744026271951984
+      },
+      "substep_tracking_mm": {
+        "mean": 0.005539311283146719,
+        "p95": 0.014757032595189266,
+        "max": 0.016128630335643858
+      },
+      "substep_tracking_mrad": {
+        "mean": 0.018643516092641792,
+        "p95": 0.04887200853075551,
+        "max": 0.053561137859210836
+      },
+      "command_step_rad": {
+        "mean": 0.0009419674978051886,
+        "p95": 0.0015578361437177748,
+        "max": 0.0015630634841895807
+      },
+      "command_speed_rad_s": {
+        "mean": 0.047098374890259434,
+        "p95": 0.07789180718588874,
+        "max": 0.07815317420947904
+      },
+      "command_accel_rad_s2": {
+        "mean": 0.05773122305347832,
+        "p95": 0.14818669121286354,
+        "max": 0.2622670907431084
+      },
+      "joint_speed_rad_s": {
+        "mean": 0.04709590444018973,
+        "p95": 0.08734144870661907,
+        "max": 0.0921198297329876
+      },
+      "joint_accel_rad_s2": {
+        "mean": 2.706128990447682,
+        "p95": 6.0431515416718815,
+        "max": 8.683912513817779
+      },
+      "speed_fraction": {
+        "mean": 0.005838115787412203,
+        "p95": 0.01068336341045927,
+        "max": 0.01120201639478672
+      },
+      "effort_fraction": {
+        "mean": 0.09526679925603315,
+        "p95": 0.09526679925603504,
+        "max": 0.09526679925604833
+      },
+      "post_run": {
+        "post_step_arm_torso_min_mm": 22.102287737177317,
+        "post_steps_at_or_below_20mm": 0,
+        "max_measured_return_delta_rad": 5.097825400270495e-07,
+        "max_nominal_return_delta_rad": 7.879573575451861e-08,
+        "max_nominal_speed_rad_s": 0.07813587077420969,
+        "max_nominal_accel_rad_s2": 0.19956660489830574,
+        "peak_speed_rad_s": {
+          "axis": "elbow_yaw_r_joint",
+          "value": 0.0921198297329876,
+          "time_s": 4.506,
+          "frame": 226,
+          "step_in_frame": 3,
+          "first_trace_frame": 223,
+          "nominal_trace_rad": [
+            -0.06552563675945995,
+            -0.06396384439987296,
+            -0.06240124763530214,
+            -0.06083853021981794,
+            -0.05927637611890701,
+            -0.0577154692162236
+          ],
+          "control_trace_rad": [
+            -0.06459462744539848,
+            -0.06303196069243876,
+            -0.061468897208249176,
+            -0.0599061210434427,
+            -0.05834431628504868,
+            -0.056784166762767145
+          ]
+        },
+        "peak_accel_rad_s2": {
+          "axis": "elbow_yaw_r_joint",
+          "value": -8.683912513817779,
+          "time_s": 1.462,
+          "frame": 74,
+          "step_in_frame": 1,
+          "first_trace_frame": 71,
+          "nominal_trace_rad": [
+            -0.05615649330415368,
+            -0.057715468970578714,
+            -0.05927637533763515,
+            -0.060838528899086024,
+            -0.06240124577232532,
+            -0.06396384199186417
+          ],
+          "control_trace_rad": [
+            -0.05708515526809868,
+            -0.05864567565784303,
+            -0.06020771932608225,
+            -0.06177060237618973,
+            -0.06333364071007488,
+            -0.0648961503218245
+          ]
+        }
+      }
+    }
+  },
+  "right_shoulder_repeat": {
+    "scope": "Three 6 s cycles with no state reset or extra settling. Each cycle end reports maximum axis displacement relative to the original initial pose.",
+    "active": {
+      "frames": 900,
+      "pair_holds": 0,
+      "limited_frames": 0,
+      "guard": {
+        "checks": 3600,
+        "nominal_rejections": 0,
+        "command_rejections": 0,
+        "hold_reviews": 0,
+        "reasons": {},
+        "physics_segments": 9000,
+        "sampled_arm_arm_min_mm": 162.77999999999997,
+        "sampled_arm_torso_min_mm": 22.10228572008069
+      },
+      "active": {
+        "adjusted_frames": 792,
+        "failures": 0,
+        "reasons": {
+          "clear": 900
+        },
+        "cycle_ends": [
+          {
+            "time_s": 6.0,
+            "nominal_delta_rad": 7.879573575451861e-08,
+            "measured_delta_rad": 5.097825400270495e-07
+          },
+          {
+            "time_s": 12.0,
+            "nominal_delta_rad": 1.5757472462232716e-07,
+            "measured_delta_rad": 5.116726837031048e-07
+          },
+          {
+            "time_s": 18.0,
+            "nominal_delta_rad": 2.3635370164933297e-07,
+            "measured_delta_rad": 5.904519597831265e-07
+          }
+        ],
+        "nominal_step_rad": {
+          "mean": 0.0009415110748867329,
+          "p95": 0.0015581340823217292,
+          "max": 0.0015627174154841939
+        },
+        "ik_mrad": {
+          "mean": 2.705499495558955e-07,
+          "p95": 2.07893020017351e-06,
+          "max": 5.677002612975877e-06
+        },
+        "max_return_axis_delta_rad": 2.3635370164933297e-07,
+        "min_nominal_margin_rad": 0.23035835164514062,
+        "min_command_margin_rad": 0.23035729115402212
+      },
+      "min_measured_margin_rad": 0.2303584851916031,
+      "physics_steps_below_0.05_rad": 0,
+      "feedback_limited_frames": 0,
+      "lead_limited_frames": 0,
+      "simulation_s": 18.0,
+      "final_tracking_mm": 0.00012188440680302058,
+      "final_speed_rad_s": 0.0002499375044396708,
+      "ik_mm": {
+        "mean": 1.8168335714836205e-06,
+        "p95": 1.4453588147174345e-05,
+        "max": 4.2922084405013056e-05
+      },
+      "tracking_mm": {
+        "mean": 0.0004662047054263826,
+        "p95": 0.0014646733936930834,
+        "max": 0.008854214874574953
+      },
+      "tracking_mrad": {
+        "mean": 0.0012013665873394578,
+        "p95": 0.003146275197487306,
+        "max": 0.016744026271951984
+      },
+      "substep_tracking_mm": {
+        "mean": 0.005480110778635968,
+        "p95": 0.014757032591010178,
+        "max": 0.016128630335643858
+      },
+      "substep_tracking_mrad": {
+        "mean": 0.018532825540563392,
+        "p95": 0.04887200868560386,
+        "max": 0.053561137859210836
+      },
+      "command_step_rad": {
+        "mean": 0.0009419773179577528,
+        "p95": 0.0015578361430413005,
+        "max": 0.0015630634841895807
+      },
+      "command_speed_rad_s": {
+        "mean": 0.04709886589788765,
+        "p95": 0.07789180715206503,
+        "max": 0.07815317420947904
+      },
+      "command_accel_rad_s2": {
+        "mean": 0.05763784685797923,
+        "p95": 0.14818685273595011,
+        "max": 0.2622670907431084
+      },
+      "joint_speed_rad_s": {
+        "mean": 0.047095980456381574,
+        "p95": 0.0873414486677165,
+        "max": 0.0921198297329876
+      },
+      "joint_accel_rad_s2": {
+        "mean": 2.706152519609304,
+        "p95": 6.043151538864066,
+        "max": 8.683912513817779
+      },
+      "speed_fraction": {
+        "mean": 0.0058381243499864835,
+        "p95": 0.010683363404689037,
+        "max": 0.01120201639478672
+      },
+      "effort_fraction": {
+        "mean": 0.09526679925603318,
+        "p95": 0.09526679925603322,
+        "max": 0.09526679925604833
+      }
+    }
+  }
+}
