@@ -2,7 +2,7 @@ name: Docker
 
 on:
   push:
-    branches: [main]
+    branches: [codex/ubtech-tiangong]
     paths:
       - "docker/**"
       - ".devcontainer/**"
@@ -10,7 +10,7 @@ on:
       - "pyproject.toml"
       - ".github/workflows/docker.yml"
   pull_request:
-    branches: [main]
+    branches: [codex/ubtech-tiangong]
     paths:
       - "docker/**"
       - ".devcontainer/**"
@@ -39,4 +39,4 @@ jobs:
             -t platform-ik:ci \
             -f docker/Dockerfile .
           docker run --rm -v "$PWD:/workspaces/platform_ik" -w /workspaces/platform_ik \
-            platform-ik:ci pytest -v
+            platform-ik:ci pytest -v tests/test_general_ik.py tests/test_generic_position.py

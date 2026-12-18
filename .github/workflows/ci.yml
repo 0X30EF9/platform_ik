@@ -2,28 +2,34 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [codex/ubtech-tiangong]
   pull_request:
-    branches: [main]
+    branches: [codex/ubtech-tiangong]
   workflow_dispatch:
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Micromamba environment
+        uses: mamba-org/setup-micromamba@v2
         with:
-          python-version: "3.12"
-          cache: "pip"
+          environment-file: environment.yml
+          cache-environment: true
 
-      - name: Install dependencies
+      - name: Install package and pytest
+        shell: bash -el {0}
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          python -m pip install --no-deps -e .
+          python -m pip install "pytest>=7.4"
 
       - name: Run unit tests
+        shell: bash -el {0}
         run: pytest -v
