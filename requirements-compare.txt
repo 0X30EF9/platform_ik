@@ -1,0 +1,4 @@
+# Optional, in addition to environment.yml (MuJoCo 3.3.7).
+mink==1.1.0
+qpsolvers==4.14.0
+daqp==0.12.1

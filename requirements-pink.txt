@@ -1,0 +1,5 @@
+# Optional benchmark dependencies in addition to environment.yml.
+pin-pink==4.4.0
+qpsolvers==4.14.0
+daqp==0.12.1
+loop-rate-limiters==1.2.0

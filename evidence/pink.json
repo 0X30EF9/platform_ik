@@ -1,0 +1,381 @@
+{
+  "robot": "Tianyi TY2",
+  "scope": "Single-arm pose IK from base_footprint to TCP. No collision or dynamics.",
+  "upstream": "https://github.com/pink-kinematics/pink/blob/v4.4.0/pink/solve_ik.py",
+  "versions": {
+    "python": "3.12.16",
+    "numpy": "2.3.5",
+    "scipy": "1.18.1",
+    "pinocchio": "4.0.0",
+    "pink": "4.4.0",
+    "qpsolvers": "4.14.0",
+    "daqp": "0.12.1"
+  },
+  "sha256_lf": {
+    "tianxing.urdf": "f5ee6e4cacac7cdd064bc381ac6e8684ed03e2f74ebcf5083970a37cbf48a8fa",
+    "compare_pink.py": "18f01447b56f1f83207035ae7dfc2cd0d355146434b91e545a2d4701c6822c33",
+    "refine.py": "b46fe399062ced880571fbf2e896ee350093f2e876c02ef4d0c3e81360c09f36",
+    "tianxing_ik.py": "da5be2dcfa6f1fa1eee3dd3440ad053a11f66ba37ce7fb4384c53dcdc65b8cfa"
+  },
+  "rng_seed": 141592,
+  "requests_sha256": "682287315395287d6be643c5b27c6967335d3e403d6cfd14794b4881f0506ac3",
+  "inputs": "Identical refine._samples stream. Goal angles withheld.",
+  "settings": {
+    "model": "Seven active joints. Seed FK transports TCP targets to zero torso.",
+    "backend": "daqp",
+    "primal_tol": 1e-10,
+    "position_cost": 1.0,
+    "orientation_cost": 0.2,
+    "posture_cost": 0.0001,
+    "posture_target": "original seed",
+    "lm_damping": 0.1,
+    "damping": 1e-05,
+    "limit_gain": 1.0,
+    "numerical_inset_rad": 1e-08,
+    "integration_dt_s": 0.02,
+    "joint_step_cap_rad": 0.3,
+    "max_qp_steps_per_start": 32,
+    "velocity": "Uniform numerical step cap replaces URDF velocity limits for pose iteration.",
+    "stopping": "Best normalized frame error. Stop at 0.001 of tolerances or step under 1e-10 rad."
+  },
+  "evaluation": {
+    "verification": "Independent URDF FK with the original torso and arm limits.",
+    "acceptance": {
+      "position_m": 0.001,
+      "angle_rad": 0.005,
+      "within_limits": true
+    },
+    "small_step": {
+      "max_position_m": 0.025,
+      "max_angle_rad": 0.1
+    },
+    "jump_if_max_axis_change_above_rad": 0.15,
+    "statistics": "Errors, jumps and clearance use accepted poses.",
+    "timing": "Separate warmed run including frame conversion and all QPs, even failures. External scoring excluded."
+  },
+  "methods": {
+    "single": {
+      "min_margin_rad": 0.0,
+      "multistart": false,
+      "all": {
+        "n": 240,
+        "accepted": 224,
+        "success_pct": 93.33333333333333,
+        "position_mm": {
+          "median": 7.286715145579417e-05,
+          "p95": 0.0009391535949560965,
+          "max": 0.016276299254262418
+        },
+        "rotation_rad": {
+          "median": 1.9192290843286542e-07,
+          "p95": 2.02118327791594e-06,
+          "max": 3.3328760962176054e-05
+        },
+        "max_axis_change_rad": {
+          "median": 0.16221381461679818,
+          "p95": 1.774940336063787,
+          "max": 3.9463040309296007
+        },
+        "small_requests": 48,
+        "small_accepted": 48,
+        "small_jumps": 0,
+        "margin_below_0.05_rad": 78,
+        "margin_p05_rad": 0.0011218727758321118,
+        "margin_min_rad": 9.99999993922529e-09,
+        "wall_ms": {
+          "median": 0.3829,
+          "p95": 2.3811249999999995,
+          "max": 6.5165
+        },
+        "failed": 16,
+        "qp_steps": {
+          "median": 4.0,
+          "p95": 32.0,
+          "max": 32.0
+        }
+      },
+      "by_side": {
+        "left": {
+          "n": 120,
+          "accepted": 113,
+          "success_pct": 94.16666666666667,
+          "position_mm": {
+            "median": 5.6642204610596415e-05,
+            "p95": 0.0007380217062458186,
+            "max": 0.016276299254262418
+          },
+          "rotation_rad": {
+            "median": 1.6590392657527844e-07,
+            "p95": 1.8992938848979036e-06,
+            "max": 3.3328760962176054e-05
+          },
+          "max_axis_change_rad": {
+            "median": 0.15319510183231677,
+            "p95": 1.8768289175417274,
+            "max": 3.9463040309296007
+          },
+          "small_requests": 24,
+          "small_accepted": 24,
+          "small_jumps": 0,
+          "margin_below_0.05_rad": 40,
+          "margin_p05_rad": 0.0027597122158141254,
+          "margin_min_rad": 9.99999993922529e-09,
+          "wall_ms": {
+            "median": 0.3983,
+            "p95": 2.44547,
+            "max": 6.5165
+          },
+          "failed": 7,
+          "qp_steps": {
+            "median": 4.0,
+            "p95": 26.299999999999983,
+            "max": 32.0
+          }
+        },
+        "right": {
+          "n": 120,
+          "accepted": 111,
+          "success_pct": 92.5,
+          "position_mm": {
+            "median": 0.00010759416297991732,
+            "p95": 0.0009494015386326984,
+            "max": 0.014438733069675547
+          },
+          "rotation_rad": {
+            "median": 2.1995483887098636e-07,
+            "p95": 2.0472775525601172e-06,
+            "max": 3.190033610900644e-05
+          },
+          "max_axis_change_rad": {
+            "median": 0.1682208551887654,
+            "p95": 1.6614174940292308,
+            "max": 3.2739710991862507
+          },
+          "small_requests": 24,
+          "small_accepted": 24,
+          "small_jumps": 0,
+          "margin_below_0.05_rad": 38,
+          "margin_p05_rad": 0.0004302168556805097,
+          "margin_min_rad": 9.99999993922529e-09,
+          "wall_ms": {
+            "median": 0.3657,
+            "p95": 2.275785,
+            "max": 3.3217
+          },
+          "failed": 9,
+          "qp_steps": {
+            "median": 4.0,
+            "p95": 32.0,
+            "max": 32.0
+          }
+        }
+      },
+      "by_group": {
+        "micro": {
+          "n": 48,
+          "accepted": 48,
+          "success_pct": 100.0,
+          "position_mm": {
+            "median": 9.873859447875886e-06,
+            "p95": 0.000666160247055744,
+            "max": 0.0009511539782327603
+          },
+          "rotation_rad": {
+            "median": 2.5285894422551235e-08,
+            "p95": 1.5228958490401955e-06,
+            "max": 2.042366020095008e-06
+          },
+          "max_axis_change_rad": {
+            "median": 0.007040850413905226,
+            "p95": 0.008675190351720145,
+            "max": 0.009340334870029943
+          },
+          "small_requests": 48,
+          "small_accepted": 48,
+          "small_jumps": 0,
+          "margin_below_0.05_rad": 24,
+          "margin_p05_rad": 0.006429049211125681,
+          "margin_min_rad": 0.0029544030070915994,
+          "wall_ms": {
+            "median": 0.2616,
+            "p95": 0.4716649999999999,
+            "max": 1.7455
+          },
+          "failed": 0,
+          "qp_steps": {
+            "median": 2.0,
+            "p95": 2.6499999999999986,
+            "max": 18.0
+          }
+        },
+        "general": {
+          "n": 48,
+          "accepted": 48,
+          "success_pct": 100.0,
+          "position_mm": {
+            "median": 4.881289652815428e-05,
+            "p95": 0.0008220223955130816,
+            "max": 0.000973460454078012
+          },
+          "rotation_rad": {
+            "median": 1.557659572346928e-07,
+            "p95": 2.740492133155795e-06,
+            "max": 4.4242877666907274e-06
+          },
+          "max_axis_change_rad": {
+            "median": 0.393417309697941,
+            "p95": 0.4457489444124212,
+            "max": 0.5137180817933596
+          },
+          "small_requests": 0,
+          "small_accepted": 0,
+          "small_jumps": 0,
+          "margin_below_0.05_rad": 1,
+          "margin_p05_rad": 0.06021228175121283,
+          "margin_min_rad": 0.04481741250667137,
+          "wall_ms": {
+            "median": 0.35040000000000004,
+            "p95": 0.6292199999999999,
+            "max": 0.7058
+          },
+          "failed": 0,
+          "qp_steps": {
+            "median": 4.0,
+            "p95": 6.649999999999999,
+            "max": 8.0
+          }
+        },
+        "near_limit": {
+          "n": 48,
+          "accepted": 48,
+          "success_pct": 100.0,
+          "position_mm": {
+            "median": 3.260688548915347e-05,
+            "p95": 0.0005933714416432548,
+            "max": 0.014438733069675547
+          },
+          "rotation_rad": {
+            "median": 1.0741287684694979e-07,
+            "p95": 1.1128065786022975e-06,
+            "max": 3.190033610900644e-05
+          },
+          "max_axis_change_rad": {
+            "median": 0.1461318287592916,
+            "p95": 0.18395827816986593,
+            "max": 0.19726420064706085
+          },
+          "small_requests": 0,
+          "small_accepted": 0,
+          "small_jumps": 0,
+          "margin_below_0.05_rad": 42,
+          "margin_p05_rad": 9.99999993922529e-09,
+          "margin_min_rad": 9.99999993922529e-09,
+          "wall_ms": {
+            "median": 0.34025,
+            "p95": 0.67713,
+            "max": 2.38
+          },
+          "failed": 0,
+          "qp_steps": {
+            "median": 3.0,
+            "p95": 4.0,
+            "max": 32.0
+          }
+        },
+        "near_straight": {
+          "n": 48,
+          "accepted": 48,
+          "success_pct": 100.0,
+          "position_mm": {
+            "median": 0.00021067022020971883,
+            "p95": 0.0009917348491469524,
+            "max": 0.016276299254262418
+          },
+          "rotation_rad": {
+            "median": 3.4796003290854047e-07,
+            "p95": 2.1707930324770576e-06,
+            "max": 3.3328760962176054e-05
+          },
+          "max_axis_change_rad": {
+            "median": 0.15013455325020228,
+            "p95": 0.17686975075514771,
+            "max": 0.1799479930947916
+          },
+          "small_requests": 0,
+          "small_accepted": 0,
+          "small_jumps": 0,
+          "margin_below_0.05_rad": 0,
+          "margin_p05_rad": 0.09014031739113078,
+          "margin_min_rad": 0.07297457021727016,
+          "wall_ms": {
+            "median": 0.4007,
+            "p95": 1.7912799999999978,
+            "max": 3.9223
+          },
+          "failed": 0,
+          "qp_steps": {
+            "median": 4.0,
+            "p95": 18.64999999999997,
+            "max": 32.0
+          }
+        },
+        "independent_seed": {
+          "n": 48,
+          "accepted": 32,
+          "success_pct": 66.66666666666667,
+          "position_mm": {
+            "median": 0.00016937926820136847,
+            "p95": 0.0017908888272523565,
+            "max": 0.00388418803006686
+          },
+          "rotation_rad": {
+            "median": 6.504641992158193e-07,
+            "p95": 2.171116976539061e-06,
+            "max": 8.009378634579144e-06
+          },
+          "max_axis_change_rad": {
+            "median": 1.5744235565063345,
+            "p95": 3.1098205917321105,
+            "max": 3.9463040309296007
+          },
+          "small_requests": 0,
+          "small_accepted": 0,
+          "small_jumps": 0,
+          "margin_below_0.05_rad": 11,
+          "margin_p05_rad": 1.0000000000287556e-08,
+          "margin_min_rad": 9.99999993922529e-09,
+          "wall_ms": {
+            "median": 0.98935,
+            "p95": 3.0713949999999994,
+            "max": 6.5165
+          },
+          "failed": 16,
+          "qp_steps": {
+            "median": 12.5,
+            "p95": 32.0,
+            "max": 32.0
+          }
+        }
+      },
+      "failures": [
+        "left/independent_seed/02",
+        "left/independent_seed/03",
+        "left/independent_seed/07",
+        "left/independent_seed/11",
+        "left/independent_seed/14",
+        "left/independent_seed/17",
+        "left/independent_seed/20",
+        "right/independent_seed/01",
+        "right/independent_seed/06",
+        "right/independent_seed/07",
+        "right/independent_seed/09",
+        "right/independent_seed/10",
+        "right/independent_seed/13",
+        "right/independent_seed/18",
+        "right/independent_seed/21",
+        "right/independent_seed/23"
+      ],
+      "small_jump_cases": []
+    }
+  }
+}

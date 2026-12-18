@@ -88,7 +88,7 @@ def _in_limits(q, lo, hi):
     return q.shape == lo.shape and bool(np.all((q >= lo) & (q <= hi)))
 
 
-def _refine(arm, start, torso, target, lo, hi):
+def _refine(arm, start, torso, target, lo, hi, *, polish=False):
     """Use the original TY2 residual/Jacobian with a bounded local LM step.
 
     Avoid moving along the redundant direction just to increase limit margin.
@@ -101,8 +101,9 @@ def _refine(arm, start, torso, target, lo, hi):
     evaluate = arm._eval_pose_and_jac
     damping = 1e-4
     residual, jac, dp, dr, cost = evaluate(q, *args, True)
-    for _ in range(32):
-        if dp <= 1e-6 and dr <= 5e-6:
+    pos_tol, rot_tol = (5e-10, 5e-10) if polish else (1e-6, 5e-6)
+    for _ in range(7 if polish else 32):
+        if dp <= pos_tol and dr <= rot_tol:
             break
         # Box-constrained correction. The trust region limits linearization
         # error even when the initial pose is far from the goal.
@@ -144,7 +145,7 @@ def _original(arm, seed, torso, target):
     return np.asarray(result["positions"], dtype=float) if result["success"] else None
 
 
-def solve(arm, seed, torso, target):
+def solve_pose(arm, seed, torso, target, *, extra_recovery=False):
     """Return a verified TY2 q[7] or None for a malformed or unsolved request.
 
     For TCP steps up to 25 mm AND 0.10 rad each joint must remain within
@@ -201,7 +202,12 @@ def solve(arm, seed, torso, target):
         if error > 1:
             # Retry the original, target-independent posture bank with the
             # bounded update. The original nullspace motion can lock an axis.
-            for posture in arm._extra_seeds:
+            # All local tracking requests have returned above. Only a distant
+            # failed pose may try the eight additional elbow postures.
+            bank = arm._extra_seeds
+            if extra_recovery:
+                bank = [*bank, *arm._diversity_seeds]
+            for posture in bank:
                 q = _refine(arm, posture, torso, target, lo, hi)
                 error = score(q)
                 if error <= 1:
@@ -225,6 +231,105 @@ def solve(arm, seed, torso, target):
         return q
     except (np.linalg.LinAlgError, FloatingPointError):
         return None
+
+
+# Stop improving once there is useful headroom. The limit is a preference
+# (radians), never an excuse to lose a valid pose or move a resting arm.
+MARGIN_TARGET = 0.08
+RECOVERY_STEP = 0.005  # Extra elbow-room only for smaller-than-this steps.
+
+
+def _null_move(q, axis, lower, upper, lo, hi, radius):
+    """Maximise the smallest joint clearance on q + alpha * axis.
+
+    For slope w_i = |axis_i| the two distances after a step are
+    a_i + w_i*alpha and b_i - w_i*alpha. A margin m is attainable iff
+    all its lower bounds on alpha are <= all its upper bounds. Taking
+    pairwise intersections also accounts for ties between limiting joints.
+    Pick the shortest move attaining the capped optimum. No QP dependency.
+    """
+    w = np.abs(axis)
+    moving = w > 1e-10
+    if not moving.any():
+        return np.zeros_like(q)
+    direction = np.where(axis >= 0, 1, -1)
+    a = np.where(direction > 0, q - lower, upper - q)
+    b = np.where(direction > 0, upper - q, q - lower)
+    x = np.where(direction > 0, q - lo, hi - q)
+    y = np.where(direction > 0, hi - q, q - lo)
+    fixed = np.minimum(a[~moving], b[~moving]).min(initial=MARGIN_TARGET)
+    a, b, w = a[moving], b[moving], w[moving]
+    left = -min(radius, np.min(x[moving] / w))
+    right = min(radius, np.min(y[moving] / w))
+    cross = (a[:, None] * w + w[:, None] * b) / (w[:, None] + w)
+    margin = min(fixed, cross.min(), np.min(a + w * right), np.min(b - w * left))
+    alpha = np.clip(0., np.max((margin - a) / w), np.min((b - margin) / w))
+    return np.clip(alpha, left, right) * axis
+
+
+def _increase_margin(arm, seed, torso, target, solution, small):
+    """Trace a short part of the redundant branch, reproject and FK-check."""
+    step = float(np.max(np.abs(solution - seed)))
+    if step < 1e-7:
+        return solution
+    if small:
+        # Freezing the largest moving joint can force a different axis into
+        # its stop. Allow tiny movements to grow only near a limit. Fade
+        # recovery out both at rest and as clearance returns.
+        pressure = np.clip((.025 - arm._limit_margin(solution)) / .016, 0., 1.)
+        flex = min(max(0., RECOVERY_STEP - step), .4 * step) * pressure
+        budget = min(.004, .75 * step)
+    else:
+        # Untimed point goals are not trajectory commands.
+        flex = min(.12, .5 * step)
+        budget = min(.45, step)
+    lo = np.maximum.reduce((arm.lower, seed - (step + flex), solution - budget))
+    hi = np.minimum.reduce((arm.upper, seed + (step + flex), solution + budget))
+    lo, hi = np.minimum(lo, solution), np.maximum(hi, solution)
+    start_pos, start_rot = _error(_fk(arm, solution, torso)[0], target)
+    full = arm.neutral.copy()
+    full[arm.torso_indices] = torso
+    q = solution
+    for _ in range(1 if small else 4):
+        before = arm._limit_margin(q)
+        if before >= MARGIN_TARGET - 1e-5:
+            break
+        jac = arm._eval_pose_and_jac(q, full, target[:3, 3], target[:3, :3], True)[1]
+        _, sigma, vt = np.linalg.svd(jac, full_matrices=True)
+        # A singular task can have several null directions. Do not let an
+        # arbitrary choice of SVD basis change a previously valid command.
+        if sigma[-1] <= 1e-7 * sigma[0]:
+            break
+        delta = _null_move(q, vt[-1], arm.lower, arm.upper, lo, hi, .18)
+        if np.max(np.abs(delta)) < 1e-7:
+            break
+        for scale in (1., .5, .25):
+            trial = np.clip(q + scale * delta, lo, hi)
+            corrected = _refine(arm, trial, torso, target, lo, hi, polish=True)
+            if not _in_limits(corrected, lo, hi) or arm._limit_margin(corrected) <= before + 1e-8:
+                continue
+            dp, dr = _error(_fk(arm, corrected, torso)[0], target)
+            if dp <= max(start_pos, 1e-9) and dr <= max(start_rot, 1e-9):
+                q = corrected
+                break
+        else:
+            break
+    return q
+
+
+def solve(arm, seed, torso, target):
+    """Return a bounded, independently verified solution or None. No path planning."""
+    q = solve_pose(arm, seed, torso, target, extra_recovery=True)
+    if q is None or arm._limit_margin(q) >= MARGIN_TARGET:
+        return q
+    seed, torso, target = (np.asarray(x, dtype=float) for x in (seed, torso, target))
+    if np.array_equal(q, seed):
+        return q
+    dp, dr = _error(_fk(arm, seed, torso)[0], target)
+    try:
+        return _increase_margin(arm, seed, torso, target, q, dp <= SMALL_POS and dr <= SMALL_ROT)
+    except (np.linalg.LinAlgError, FloatingPointError):
+        return q
 
 
 # Benchmark inputs and output are kept separate from the online solve path.
@@ -257,7 +362,7 @@ def _samples(arm, rng):
 
 
 def _stats(data):
-    if not data:
+    if len(data) == 0:
         return None
     return {label: float(value) for label, value in zip(
         ("median", "p95", "max"), np.percentile(data, [50, 95, 100])
@@ -276,12 +381,14 @@ def _summary(rows):
         "small_accepted": len(small),
         "small_jumps": sum(r["step"] > SMALL_JOINT + 1e-12 for r in small),
         "margin_below_0.05_rad": sum(r["margin"] < .05 for r in ok),
+        "margin_p05_rad": float(np.percentile([r["margin"] for r in ok], 5)) if ok else None,
+        "margin_min_rad": min((r["margin"] for r in ok), default=None),
         "wall_ms": _stats([r["ms"] for r in rows]),
     }
 
 
 def benchmark(rng_seed=RNG_SEED):
-    """Three paired solvers on the same validated synthetic requests."""
+    """Paired solvers on the same validated synthetic requests."""
     import platform
 
     import pinocchio as pin
@@ -313,6 +420,7 @@ def benchmark(rng_seed=RNG_SEED):
     methods = {
         "original": _original,
         "main_general": general,
+        "before_margin": solve_pose,
         "refined": solve,
     }
     rng = np.random.default_rng(rng_seed)
@@ -336,7 +444,8 @@ def benchmark(rng_seed=RNG_SEED):
                 raise ValueError(f"Micro request exceeds Cartesian thresholds: {case_id}")
             # Rotate evaluation order to distribute first-call effects.
             names = list(methods)
-            for name in names[n % 3:] + names[:n % 3]:
+            offset = n % len(names)
+            for name in names[offset:] + names[:offset]:
                 args = arm, seed.copy(), torso.copy(), target.copy()
                 start = time.perf_counter_ns()
                 q = methods[name](*args)
@@ -382,6 +491,9 @@ def benchmark(rng_seed=RNG_SEED):
             "small_step": {"max_position_m": SMALL_POS, "max_angle_rad": SMALL_ROT},
             "jump_if_max_axis_change_above_rad": SMALL_JOINT,
             "margin": "Count accepted poses with any joint less than 0.05 rad from its limit.",
+            "preferred_margin_rad": MARGIN_TARGET,
+            "recovery": "Additional posture bank only if all earlier starts fail on a non-local goal.",
+            "before_margin": "Refinement from 08b1b39 without the additional clearance optimisation.",
             "statistics": "Errors and displacements use accepted solutions. Small jumps count accepted small steps.",
             "timing": "Local wall time for all calls, including failures. Warmed up, rotating order. External scoring excluded.",
         },

@@ -1,0 +1,468 @@
+{
+  "scope": "Kinematic FK of accepted solutions only. No dynamics, payload or contact.",
+  "acceptance": "URDF bounds, 1 mm and 5 mrad. Smaller is better except margin and accepted count.",
+  "paired": {
+    "rng_seeds": [
+      3141592,
+      235711,
+      8675309
+    ],
+    "n": 720,
+    "all": {
+      "before_margin": {
+        "accepted": 719,
+        "margin_below_0.05_rad": 159,
+        "margin_min_rad": 0.0,
+        "margin_p05_rad": 0.005126117586475787,
+        "margin_median_rad": 0.16150197324091886,
+        "step_rad": {
+          "median": 0.26001035252394367,
+          "p95": 2.907734717320582,
+          "max": 4.877900434896155
+        },
+        "jumps_over_0.15_rad": 509,
+        "position_mm": {
+          "median": 7.365962095010311e-06,
+          "p95": 0.000607838192727507,
+          "max": 0.0030773663108630022
+        },
+        "rotation_rad": {
+          "median": 1.0980639055443837e-08,
+          "p95": 1.0150467541447975e-06,
+          "max": 4.847841082711032e-06
+        }
+      },
+      "refined": {
+        "accepted": 720,
+        "margin_below_0.05_rad": 131,
+        "margin_min_rad": 0.0018951126015975817,
+        "margin_p05_rad": 0.011608128568570821,
+        "margin_median_rad": 0.1614043715524382,
+        "step_rad": {
+          "median": 0.26516555891778454,
+          "p95": 2.9505059205617585,
+          "max": 4.877900434896155
+        },
+        "jumps_over_0.15_rad": 525,
+        "position_mm": {
+          "median": 1.4832887265208594e-06,
+          "p95": 0.0005049861046512291,
+          "max": 0.0030773663108630022
+        },
+        "rotation_rad": {
+          "median": 2.4360977529256998e-09,
+          "p95": 7.817256536227177e-07,
+          "max": 4.847841082711032e-06
+        }
+      }
+    },
+    "small": {
+      "before_margin": {
+        "accepted": 144,
+        "margin_below_0.05_rad": 72,
+        "margin_min_rad": 0.0018951126015975817,
+        "margin_p05_rad": 0.004428208661019392,
+        "margin_median_rad": 0.05258526973898259,
+        "step_rad": {
+          "median": 0.007027139074451183,
+          "p95": 0.008223325462887537,
+          "max": 0.009758366947518582
+        },
+        "jumps_over_0.15_rad": 0,
+        "position_mm": {
+          "median": 1.2746787536874525e-06,
+          "p95": 0.0003841066848121825,
+          "max": 0.0007154117928032766
+        },
+        "rotation_rad": {
+          "median": 2.2125135417608147e-09,
+          "p95": 2.2651934304675963e-07,
+          "max": 7.864093135625334e-07
+        }
+      },
+      "refined": {
+        "accepted": 144,
+        "margin_below_0.05_rad": 72,
+        "margin_min_rad": 0.0018951126015975817,
+        "margin_p05_rad": 0.004618338541986802,
+        "margin_median_rad": 0.05448197070796046,
+        "step_rad": {
+          "median": 0.006951126614892056,
+          "p95": 0.008164912267544682,
+          "max": 0.009758366947518582
+        },
+        "jumps_over_0.15_rad": 0,
+        "position_mm": {
+          "median": 4.2734680804677495e-07,
+          "p95": 0.00010340890141041548,
+          "max": 0.0006926666426545162
+        },
+        "rotation_rad": {
+          "median": 8.521545772239787e-10,
+          "p95": 1.0241268337339374e-07,
+          "max": 5.892572487726887e-07
+        }
+      }
+    },
+    "failures": {
+      "before_margin": [
+        "8675309/left/independent_seed/12"
+      ],
+      "refined": []
+    },
+    "improved_margin_count": 173,
+    "lost_success_margin_precision_or_small_step": []
+  },
+  "fresh": {
+    "rng_seeds": [
+      104729,
+      15485863,
+      32452843
+    ],
+    "n": 720,
+    "all": {
+      "before_margin": {
+        "accepted": 720,
+        "margin_below_0.05_rad": 166,
+        "margin_min_rad": 0.0,
+        "margin_p05_rad": 0.008006572917966049,
+        "margin_median_rad": 0.1512179259443855,
+        "step_rad": {
+          "median": 0.24483119468103537,
+          "p95": 3.0239146870188622,
+          "max": 5.603158560146103
+        },
+        "jumps_over_0.15_rad": 498,
+        "position_mm": {
+          "median": 9.146997457671306e-06,
+          "p95": 0.0006560698535834833,
+          "max": 0.19200074026644645
+        },
+        "rotation_rad": {
+          "median": 1.4441093495438977e-08,
+          "p95": 1.329955980650397e-06,
+          "max": 0.00015463654097278657
+        }
+      },
+      "refined": {
+        "accepted": 720,
+        "margin_below_0.05_rad": 133,
+        "margin_min_rad": 0.0009441656658428776,
+        "margin_p05_rad": 0.011767835948111306,
+        "margin_median_rad": 0.1512179259443855,
+        "step_rad": {
+          "median": 0.261938244952594,
+          "p95": 3.026244225401626,
+          "max": 5.603158560146103
+        },
+        "jumps_over_0.15_rad": 512,
+        "position_mm": {
+          "median": 1.624656255499048e-06,
+          "p95": 0.0005827057846845425,
+          "max": 0.19200074026644645
+        },
+        "rotation_rad": {
+          "median": 2.9091504972518154e-09,
+          "p95": 1.0242072477724866e-06,
+          "max": 0.00015463654097278657
+        }
+      }
+    },
+    "small": {
+      "before_margin": {
+        "accepted": 144,
+        "margin_below_0.05_rad": 72,
+        "margin_min_rad": 5.053105335006691e-05,
+        "margin_p05_rad": 0.004743197652306442,
+        "margin_median_rad": 0.05785597838529566,
+        "step_rad": {
+          "median": 0.00692930264207503,
+          "p95": 0.008609933343166318,
+          "max": 0.010447151914243946
+        },
+        "jumps_over_0.15_rad": 0,
+        "position_mm": {
+          "median": 1.224330718847308e-06,
+          "p95": 0.00012535218945852882,
+          "max": 0.0006685098716602979
+        },
+        "rotation_rad": {
+          "median": 2.139850850199194e-09,
+          "p95": 1.4280321092423143e-07,
+          "max": 1.6020042135102078e-06
+        }
+      },
+      "refined": {
+        "accepted": 144,
+        "margin_below_0.05_rad": 72,
+        "margin_min_rad": 0.0009441656658428776,
+        "margin_p05_rad": 0.004764970293778448,
+        "margin_median_rad": 0.05982256657044904,
+        "step_rad": {
+          "median": 0.006902243895391069,
+          "p95": 0.008526345128214267,
+          "max": 0.010447151914243946
+        },
+        "jumps_over_0.15_rad": 0,
+        "position_mm": {
+          "median": 6.572073482942893e-07,
+          "p95": 8.970246433914857e-05,
+          "max": 0.0006685098716602979
+        },
+        "rotation_rad": {
+          "median": 1.286839399976355e-09,
+          "p95": 1.2182354987945525e-07,
+          "max": 6.432206215615917e-07
+        }
+      }
+    },
+    "failures": {
+      "before_margin": [],
+      "refined": []
+    },
+    "improved_margin_count": 171,
+    "lost_success_margin_precision_or_small_step": []
+  },
+  "sweep_setup": "28 warm-start paths x 80 steps, both arms, each lower/upper limit. First posture 0.014 rad from stop. Hold on failure. 20 ms sample period. Each algorithm feeds its own accepted solution into the next frame.",
+  "sweep": {
+    "before_margin": {
+      "accepted": 2240,
+      "margin_below_0.05_rad": 2112,
+      "margin_min_rad": 0.0,
+      "margin_p05_rad": 5.0965317161433304e-05,
+      "margin_median_rad": 0.016613355722591927,
+      "step_rad": {
+        "median": 0.0032516858578260505,
+        "p95": 0.0052170900350347466,
+        "max": 0.005802177469620529
+      },
+      "jumps_over_0.15_rad": 0,
+      "position_mm": {
+        "median": 2.6543687222014107e-07,
+        "p95": 0.0006250210206615837,
+        "max": 0.0009972446452107214
+      },
+      "rotation_rad": {
+        "median": 2.7891470507255025e-10,
+        "p95": 1.1989527831240124e-06,
+        "max": 4.502142101342969e-06
+      },
+      "holds": [],
+      "low_margin_by_path": {
+        "left/1/lower": 80,
+        "left/1/upper": 80,
+        "left/2/lower": 80,
+        "left/2/upper": 80,
+        "left/3/lower": 80,
+        "left/3/upper": 80,
+        "left/4/lower": 80,
+        "left/4/upper": 80,
+        "left/5/lower": 68,
+        "left/5/upper": 43,
+        "left/6/lower": 80,
+        "left/6/upper": 80,
+        "left/7/lower": 80,
+        "left/7/upper": 59,
+        "right/1/lower": 80,
+        "right/1/upper": 80,
+        "right/2/lower": 80,
+        "right/2/upper": 80,
+        "right/3/lower": 80,
+        "right/3/upper": 80,
+        "right/4/lower": 80,
+        "right/4/upper": 80,
+        "right/5/lower": 80,
+        "right/5/upper": 51,
+        "right/6/lower": 80,
+        "right/6/upper": 80,
+        "right/7/lower": 80,
+        "right/7/upper": 51
+      },
+      "max_axis_second_difference_rad": {
+        "median": 0.0002520523938350644,
+        "p95": 0.00040876583228872644,
+        "max": 0.0019451950289524622
+      }
+    },
+    "refined": {
+      "accepted": 2240,
+      "margin_below_0.05_rad": 1730,
+      "margin_min_rad": 0.009430824234160085,
+      "margin_p05_rad": 0.014380602290125912,
+      "margin_median_rad": 0.029873962344100446,
+      "step_rad": {
+        "median": 0.0033445792086807813,
+        "p95": 0.005215237516339044,
+        "max": 0.005846956743640053
+      },
+      "jumps_over_0.15_rad": 0,
+      "position_mm": {
+        "median": 2.6178805911789542e-08,
+        "p95": 0.00010703806036428702,
+        "max": 0.0009919869840770974
+      },
+      "rotation_rad": {
+        "median": 3.3576898008758836e-11,
+        "p95": 1.940494738229537e-07,
+        "max": 4.790916464758968e-06
+      },
+      "holds": [],
+      "low_margin_by_path": {
+        "left/1/lower": 80,
+        "left/1/upper": 80,
+        "left/2/lower": 33,
+        "left/2/upper": 80,
+        "left/3/lower": 80,
+        "left/3/upper": 59,
+        "left/4/lower": 80,
+        "left/4/upper": 80,
+        "left/5/lower": 58,
+        "left/5/upper": 19,
+        "left/6/lower": 80,
+        "left/6/upper": 80,
+        "left/7/lower": 59,
+        "left/7/upper": 26,
+        "right/1/lower": 80,
+        "right/1/upper": 80,
+        "right/2/lower": 28,
+        "right/2/upper": 59,
+        "right/3/lower": 80,
+        "right/3/upper": 23,
+        "right/4/lower": 80,
+        "right/4/upper": 80,
+        "right/5/lower": 60,
+        "right/5/upper": 22,
+        "right/6/lower": 80,
+        "right/6/upper": 80,
+        "right/7/lower": 61,
+        "right/7/upper": 23
+      },
+      "max_axis_second_difference_rad": {
+        "median": 0.0002589825776273813,
+        "p95": 0.0004279849971937946,
+        "max": 0.001012643326657403
+      }
+    }
+  },
+  "randomised_setup": "Separate 28 paths with perturbed starting postures and random excursions, seed 73913. Same distance to initial limit, duration and sampling.",
+  "randomised_sweep": {
+    "before_margin": {
+      "accepted": 2240,
+      "margin_below_0.05_rad": 2145,
+      "margin_min_rad": 0.0,
+      "margin_p05_rad": 0.00040781158680396366,
+      "margin_median_rad": 0.016614372568293623,
+      "step_rad": {
+        "median": 0.0024801396506864276,
+        "p95": 0.004590342533940364,
+        "max": 0.005511652263356037
+      },
+      "jumps_over_0.15_rad": 0,
+      "position_mm": {
+        "median": 2.1505823785992053e-07,
+        "p95": 0.0007614030702364315,
+        "max": 0.000998252711859773
+      },
+      "rotation_rad": {
+        "median": 1.7537466112865254e-10,
+        "p95": 2.103407368751851e-06,
+        "max": 4.8412994296251e-06
+      },
+      "holds": [],
+      "low_margin_by_path": {
+        "left/1/lower": 80,
+        "left/1/upper": 80,
+        "left/2/lower": 80,
+        "left/2/upper": 80,
+        "left/3/lower": 59,
+        "left/3/upper": 80,
+        "left/4/lower": 80,
+        "left/4/upper": 80,
+        "left/5/lower": 80,
+        "left/5/upper": 80,
+        "left/6/lower": 80,
+        "left/6/upper": 80,
+        "left/7/lower": 80,
+        "left/7/upper": 80,
+        "right/1/lower": 80,
+        "right/1/upper": 80,
+        "right/2/lower": 80,
+        "right/2/upper": 80,
+        "right/3/lower": 80,
+        "right/3/upper": 80,
+        "right/4/lower": 80,
+        "right/4/upper": 80,
+        "right/5/lower": 49,
+        "right/5/upper": 37,
+        "right/6/lower": 80,
+        "right/6/upper": 80,
+        "right/7/lower": 80,
+        "right/7/upper": 80
+      },
+      "max_axis_second_difference_rad": {
+        "median": 0.00019223165509749118,
+        "p95": 0.0003605413101997374,
+        "max": 0.001578301321363551
+      }
+    },
+    "refined": {
+      "accepted": 2240,
+      "margin_below_0.05_rad": 1953,
+      "margin_min_rad": 0.004519585773953949,
+      "margin_p05_rad": 0.01332147116480098,
+      "margin_median_rad": 0.026722223470981077,
+      "step_rad": {
+        "median": 0.0025769974898362524,
+        "p95": 0.00462532698532318,
+        "max": 0.0055604589765481105
+      },
+      "jumps_over_0.15_rad": 0,
+      "position_mm": {
+        "median": 1.7843981312053848e-08,
+        "p95": 0.00023063905108254928,
+        "max": 0.0009935454466187261
+      },
+      "rotation_rad": {
+        "median": 2.0562413247311582e-11,
+        "p95": 5.060249674970867e-07,
+        "max": 4.596311099780621e-06
+      },
+      "holds": [],
+      "low_margin_by_path": {
+        "left/1/lower": 80,
+        "left/1/upper": 80,
+        "left/2/lower": 80,
+        "left/2/upper": 71,
+        "left/3/lower": 33,
+        "left/3/upper": 72,
+        "left/4/lower": 80,
+        "left/4/upper": 80,
+        "left/5/lower": 80,
+        "left/5/upper": 60,
+        "left/6/lower": 80,
+        "left/6/upper": 80,
+        "left/7/lower": 80,
+        "left/7/upper": 56,
+        "right/1/lower": 80,
+        "right/1/upper": 80,
+        "right/2/lower": 22,
+        "right/2/upper": 68,
+        "right/3/lower": 80,
+        "right/3/upper": 53,
+        "right/4/lower": 80,
+        "right/4/upper": 80,
+        "right/5/lower": 46,
+        "right/5/upper": 32,
+        "right/6/lower": 80,
+        "right/6/upper": 80,
+        "right/7/lower": 80,
+        "right/7/upper": 80
+      },
+      "max_axis_second_difference_rad": {
+        "median": 0.0001994923078765115,
+        "p95": 0.00038157906804180407,
+        "max": 0.0020648998315957456
+      }
+    }
+  }
+}
