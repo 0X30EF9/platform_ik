@@ -1,4 +1,4 @@
-"""Configuration dataclasses and robot presets for general-purpose IK."""
+"""Configuration dataclasses for general-purpose IK."""
 
 from __future__ import annotations
 
@@ -10,9 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from .types import Pose
-
-
-DEFAULT_URDF_PATH = Path(__file__).with_name("urdf") / "biped_s45.urdf"
 
 
 @dataclass(frozen=True)
@@ -199,76 +196,3 @@ class LineTrackingConfig:
             raise ValueError("lateral saturation limits must be valid")
         if self.max_angular_speed_rad_s < 0.0:
             raise ValueError("max_angular_speed_rad_s must be non-negative")
-
-
-LEJU_LEFT_ARM_JOINTS: tuple[str, ...] = tuple(f"zarm_l{i}_joint" for i in range(1, 8))
-LEJU_RIGHT_ARM_JOINTS: tuple[str, ...] = tuple(f"zarm_r{i}_joint" for i in range(1, 8))
-
-LEJU_COMFORTABLE_NOMINAL: dict[str, float] = {
-    "zarm_l1_joint": -0.25,
-    "zarm_l2_joint": 0.15,
-    "zarm_l3_joint": 0.10,
-    "zarm_l4_joint": -1.00,
-    "zarm_l5_joint": 0.0,
-    "zarm_l6_joint": 0.0,
-    "zarm_l7_joint": 0.0,
-    "zarm_r1_joint": -0.25,
-    "zarm_r2_joint": -0.15,
-    "zarm_r3_joint": -0.10,
-    "zarm_r4_joint": -1.00,
-    "zarm_r5_joint": 0.0,
-    "zarm_r6_joint": 0.0,
-    "zarm_r7_joint": 0.0,
-}
-
-
-def leju_dual_arm_config(
-    urdf_path: str | Path | None = None,
-    *,
-    use_urdf_tcp: bool = True,
-    left_tool_offset: Pose | None = None,
-    right_tool_offset: Pose | None = None,
-    nominal_positions: Mapping[str, float] | None = None,
-) -> RobotConfig:
-    """Create a RobotConfig for Leju dual-arm biped URDFs (s40-s49, incl. dexterous-hand variants)."""
-    resolved = DEFAULT_URDF_PATH if urdf_path is None else Path(urdf_path)
-    if not resolved.is_absolute() and not resolved.exists():
-        candidate = Path(__file__).resolve().parent / resolved
-        if candidate.exists():
-            resolved = candidate
-
-    if use_urdf_tcp:
-        left_ee = EndEffectorConfig(
-            name="left",
-            frame_name="zarm_l7_end_effector",
-            tool_offset=left_tool_offset,
-            active_joints=LEJU_LEFT_ARM_JOINTS,
-        )
-        right_ee = EndEffectorConfig(
-            name="right",
-            frame_name="zarm_r7_end_effector",
-            tool_offset=right_tool_offset,
-            active_joints=LEJU_RIGHT_ARM_JOINTS,
-        )
-    else:
-        left_ee = EndEffectorConfig(
-            name="left",
-            frame_name="L_ee",
-            parent_joint="zarm_l7_joint",
-            tool_offset=left_tool_offset or Pose.identity(),
-            active_joints=LEJU_LEFT_ARM_JOINTS,
-        )
-        right_ee = EndEffectorConfig(
-            name="right",
-            frame_name="R_ee",
-            parent_joint="zarm_r7_joint",
-            tool_offset=right_tool_offset or Pose.identity(),
-            active_joints=LEJU_RIGHT_ARM_JOINTS,
-        )
-
-    return RobotConfig(
-        urdf_path=resolved,
-        end_effectors=(left_ee, right_ee),
-        base_frame="base_link",
-        nominal_positions=LEJU_COMFORTABLE_NOMINAL if nominal_positions is None else nominal_positions,
-    )

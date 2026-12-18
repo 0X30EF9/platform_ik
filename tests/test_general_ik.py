@@ -15,11 +15,11 @@ from ik import (
     RobotConfig,
     Twist,
     VelocityIKConfig,
-    leju_dual_arm_config,
 )
 
 
-URDF_DIR = Path(__file__).resolve().parents[1] / "ik" / "urdf"
+def _redundant_arm():
+    return RobotConfig.from_json(Path(__file__).parent / "fixtures" / "redundant_arm.json")
 
 
 def _write_synthetic_6dof_arm_urdf(path: Path) -> None:
@@ -203,7 +203,7 @@ class GeneralIKTests(unittest.TestCase):
             self.assertIn("waist_yaw", vres.joint_velocities_rad_s)
 
     def test_qp_velocity_ik_avoids_limit_lockup_using_redundant_dof(self):
-        cfg = leju_dual_arm_config(URDF_DIR / "biped_s45.urdf", use_urdf_tcp=True)
+        cfg = _redundant_arm()
         qp_solver = GeneralVelocityIK(
             cfg,
             VelocityIKConfig(joint_velocity_scale=0.1, horizon_s=0.1, limit_mode="qp"),
@@ -213,21 +213,21 @@ class GeneralIKTests(unittest.TestCase):
             VelocityIKConfig(joint_velocity_scale=0.1, horizon_s=0.1, limit_mode="scale"),
         )
 
-        # Pin zarm_l7_joint to its exact upper limit so distance == 0.
+        # Pin joint_7 to its exact upper limit so distance == 0.
         positions = qp_solver.kinematics.q_to_dict(qp_solver.kinematics.nominal_q)
         positions.update(
-            zarm_l1_joint=-0.55,
-            zarm_l2_joint=0.30,
-            zarm_l3_joint=0.25,
-            zarm_l4_joint=-1.10,
-            zarm_l5_joint=-0.30,
-            zarm_l6_joint=0.20,
+            joint_1=-0.55,
+            joint_2=0.30,
+            joint_3=0.25,
+            joint_4=-1.10,
+            joint_5=-0.30,
+            joint_6=0.20,
         )
-        l7_idx = qp_solver.kinematics.joint_q_indices["zarm_l7_joint"]
+        l7_idx = qp_solver.kinematics.joint_q_indices["joint_7"]
         upper_l7 = float(qp_solver.kinematics.upper_limits[l7_idx])
-        positions["zarm_l7_joint"] = upper_l7
+        positions["joint_7"] = upper_l7
 
-        # Construct a twist produced purely by moving zarm_l7_joint upward (into its blocked limit).
+        # Construct a twist produced purely by moving joint_7 upward (into its blocked limit).
         dt = 1e-5
         q0 = qp_solver.kinematics.q_from_dict(positions)
         q_minus = q0.copy()
@@ -250,7 +250,7 @@ class GeneralIKTests(unittest.TestCase):
 
         self.assertTrue(res_qp.success, res_qp.message)
         self.assertAlmostEqual(res_qp.scale, 1.0, places=4)
-        self.assertLessEqual(res_qp.joint_velocities_rad_s["zarm_l7_joint"], 1e-9)
+        self.assertLessEqual(res_qp.joint_velocities_rad_s["joint_7"], 1e-9)
 
         # Verify finite-difference TCP twist of QP output matches requested twist.
         dq = np.array([res_qp.joint_velocities_rad_s.get(n, 0.0) for n in qp_solver.kinematics.active_joint_names])
@@ -262,25 +262,25 @@ class GeneralIKTests(unittest.TestCase):
         np.testing.assert_allclose(ang_ach, ang, rtol=0.03, atol=2e-4)
 
     def test_limit_tolerance_clamps_small_encoder_noise_and_rejects_large_violation(self):
-        cfg = leju_dual_arm_config(URDF_DIR / "biped_s45.urdf", use_urdf_tcp=True)
+        cfg = _redundant_arm()
         solver = GeneralVelocityIK(cfg, VelocityIKConfig(limit_tolerance=1e-3))
 
         positions = solver.kinematics.q_to_dict(solver.kinematics.nominal_q)
-        l7_idx = solver.kinematics.joint_q_indices["zarm_l7_joint"]
+        l7_idx = solver.kinematics.joint_q_indices["joint_7"]
         upper_l7 = float(solver.kinematics.upper_limits[l7_idx])
 
         # Small encoder noise (+5e-4 rad) should clamp cleanly.
-        positions["zarm_l7_joint"] = upper_l7 + 5e-4
+        positions["joint_7"] = upper_l7 + 5e-4
         res = solver.solve(positions, {"left": Twist((0.0, 0.0, 0.02))})
         self.assertTrue(res.success, res.message)
 
         # Large out-of-bounds value (+0.05 rad) must still raise ValueError.
-        positions["zarm_l7_joint"] = upper_l7 + 0.05
+        positions["joint_7"] = upper_l7 + 0.05
         with self.assertRaises(ValueError):
             solver.solve(positions, {"left": Twist((0.0, 0.0, 0.02))})
 
     def test_line_hold_when_stopped_corrects_drift(self):
-        cfg = leju_dual_arm_config(URDF_DIR / "biped_s45.urdf", use_urdf_tcp=True)
+        cfg = _redundant_arm()
         solver = GeneralVelocityIK(
             cfg,
             VelocityIKConfig(),
@@ -290,13 +290,13 @@ class GeneralIKTests(unittest.TestCase):
         line = solver.start_line(positions, "left", (1.0, 0.0, 0.0), frame="base")
 
         perturbed = dict(positions)
-        perturbed["zarm_l1_joint"] += 0.02
+        perturbed["joint_1"] += 0.02
         hold_twist = solver.line_twist(perturbed, line, speed_m_s=0.0)
         self.assertGreater(float(np.linalg.norm(hold_twist.linear_m_s)), 1e-4)
         self.assertGreater(float(np.linalg.norm(hold_twist.angular_rad_s)), 1e-4)
 
     def test_nullspace_diversity_and_validator_recovery_on_redundant_arm(self):
-        cfg = leju_dual_arm_config(URDF_DIR / "biped_s45.urdf", use_urdf_tcp=True)
+        cfg = _redundant_arm()
         solver = GeneralPositionIK(cfg)
 
         q_ref = solver.kinematics.nominal_q.copy()
@@ -315,7 +315,7 @@ class GeneralIKTests(unittest.TestCase):
         # Simulate an external collision checker rejecting the primary solution's shoulder roll region:
         # solve(..., validator=...) must automatically escalate to nullspace sampling and recover.
         primary_q = solver.solve({"left": target}, q_init=q_ref).q
-        roll_idx = solver.kinematics.joint_q_indices["zarm_l2_joint"]
+        roll_idx = solver.kinematics.joint_q_indices["joint_2"]
         rejected_roll = float(primary_q[roll_idx])
         seen: list[float] = []
 

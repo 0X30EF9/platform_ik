@@ -18,7 +18,7 @@ from .types import StraightLine, Twist, Vector, VelocityResult, validate_vector3
 class GeneralVelocityIK:
     """Map measured joint positions and desired TCP twists to safe joint velocities.
 
-    Improvements over the original fixed-Leju velocity solver:
+    Solver features:
     - Driven by ``RobotConfig``: supports arbitrary single-arm, dual-arm, or
       waist-coupled fixed-base URDF robots without hardcoded joint/link names.
     - Reuses thread-local ``pin.Data`` instead of allocating on every control tick.

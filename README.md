@@ -1,103 +1,48 @@
-# Platform IK — 通用机械臂位置与速度逆运动学求解库
+# Platform IK · 通用求解器
 
-基于 Pinocchio 构建的配置驱动、跨构型通用逆运动学（IK）引擎，同时支持：
+| 分支 | 用途 |
+| --- | --- |
+| [main](https://github.com/0X30EF9/platform_ik/tree/main) | 通用位置与速度 IK |
+| [codex/leju](https://github.com/0X30EF9/platform_ik/tree/codex/leju) | 乐聚 S 系列与 Kuavo 适配 |
+| [codex/ubtech-tianyi](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tianyi) | 优必选天轶 TY2 能力框架与仿真 |
+| [codex/ubtech-tiangong](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tiangong) | 优必选天工 2 Pro 遥操作 |
 
-- **通用位置 IK（`GeneralPositionIK`）**：默认采用解析雅可比 Levenberg-Marquardt + 零空间姿态/限位余量打磨 + 活跃集限位投影，双臂 7-DOF 实测 **1~4 ms** 收敛至亚毫米精度；支持 `diversity=True` SVD 零空间多分支采样与 `validator` 外部碰撞/约束复核自动恢复（支持可选 CasADi/IPOPT 与哈希 `.so` 缓存后端）。
-- **通用速度 IK（`GeneralVelocityIK`）**：按独立运动学链求解 + SVD 自适应奇异阻尼 + 有界 QP 限位规避（触及单关节限位时利用冗余自由度继续平滑跟踪，不卡死），支持定向直线跟踪与零速保持。
-- **任意固定基座 URDF 自动适配**：基于 `RobotConfig` 白名单配置，只需指定 `urdf_path` 和末端 frame，即可沿运动学树自动识别活动关节并锁死其余关节（包括腿部、头部、灵巧手等），自动识别双臂独立链或腰部耦合链。
-- **硬件通信解耦**：ROS Bridge 控制封装在独立适配器 `ik/adapters/kuavo_ros.py`（懒加载 `roslibpy`，复用持久化 publisher，并在发布前强制校验 `IKResult.success`）。
+本分支用 `RobotConfig` 显式指定 URDF、基座、末端和关节。原先从 `ik` 导入 `leju_dual_arm_config`、`DEFAULT_URDF_PATH` 或使用 `ik.leju_lb_*` 的项目请切换到 `codex/leju`。该分支保留了拆分前的接口、模型和测试。版本 `v0.2.0` 的历史保持不变。
 
-## 项目结构
+## 本地运行
 
-```text
-platform_ik/
-├── pyproject.toml
-├── README.md
-├── ik/
-│   ├── __init__.py             # 公共导出
-│   ├── types.py                # Pose / Twist / IKResult / VelocityResult / StraightLine
-│   ├── config.py               # RobotConfig / EndEffectorConfig / 求解器配置与乐聚预设
-│   ├── kinematics.py           # URDF 加载、白名单自动裁剪、独立/耦合链分组、线程安全 pin.Data 复用
-│   ├── position_ik.py          # 通用位置 IK（毫秒级 LM 默认后端 + 可选 CasADi 后端）
-│   ├── velocity_ik.py          # 通用速度 IK（QP 限位防卡死 + SVD 自适应阻尼 + 直线跟踪）
-│   ├── adapters/
-│   │   └── kuavo_ros.py        # 可选 Kuavo ROS Bridge 控制适配器
-│   ├── leju_lb_ik.py           # 乐聚双臂位置 IK 向后兼容入口（支持 4x4 / Pose / pos+quat）
-│   ├── leju_lb_q_ik.py         # 乐聚四元数目标示例入口（已与 leju_lb_ik 统一内核）
-│   ├── leju_lb_velocity_ik.py  # 乐聚双臂速度 IK 向后兼容入口
-│   ├── gen_so.py               # 可选 CasADi .so 离线编译工具
-│   └── urdf/                   # 示例 URDF 模型（biped_s40 ~ biped_s49）
-└── tests/
-    ├── test_position_ik.py     # 位置 IK 精度、耗时、180° 姿态、不可达保护、s48 灵巧手测试
-    ├── test_velocity_ik.py     # 乐聚双臂速度 IK 数值有限差分回归测试
-    └── test_general_ik.py      # 任意 6-DOF 臂、腰部耦合双臂、QP 防限位卡死、容差与停机保持测试
-```
+安装 Python 3.10 或以上版本和 Pinocchio Python 绑定后，在仓库根目录运行以下命令。已有可用的 NumPy、SciPy 和 Pinocchio 环境时，可以直接执行第二行。
 
-## 快速上手
-
-### 1. 任意新机械臂（零代码改动适配）
-
-```python
-from ik import EndEffectorConfig, GeneralPositionIK, GeneralVelocityIK, Pose, RobotConfig, Twist
-
-config = RobotConfig(
-    urdf_path="path/to/your_robot.urdf",
-    base_frame="base_link",
-    end_effectors=(
-        EndEffectorConfig(name="ee", frame_name="tool0"),
-    ),
-)
-
-pos_ik = GeneralPositionIK(config)
-target = Pose.from_rpy(0, -90, 0, x=0.40, y=0.0, z=0.35, degrees=True)
-res = pos_ik.solve({"ee": target})
-print(res.success, res.max_position_error, res.joint_positions)
-
-vel_ik = GeneralVelocityIK(config, kinematics=pos_ik.kinematics)
-vres = vel_ik.solve(res.joint_positions, {"ee": Twist((0.02, 0.0, 0.0), frame="tool")})
-print(vres.success, vres.scale, vres.joint_velocities_rad_s)
-```
-
-也可以通过 JSON 文件加载配置：`RobotConfig.from_json("robot.json")`。
-
-### 2. 乐聚双臂预设与速度 IK
-
-```python
-from ik import GeneralPositionIK, GeneralVelocityIK, Pose, Twist, leju_dual_arm_config
-
-cfg = leju_dual_arm_config()  # 默认 biped_s45.urdf，统一使用 zarm_{l,r}7_end_effector
-pos_ik = GeneralPositionIK(cfg)
-res = pos_ik.solve(
-    {
-        "left": Pose.from_rpy(0, -90, 0, x=0.30, y=0.25, z=0.20),
-        "right": Pose.from_rpy(0, -90, 0, x=0.30, y=-0.25, z=0.20),
-    }
-)
-print(f"success={res.success}, time={res.solve_time_s*1000:.2f}ms")
-```
-
-## 运行单元测试
-
-```bash
+```sh
+python -m pip install -e ".[dev]"
 python -m unittest discover -s tests -v
 ```
 
-## 可选 Docker 开发环境（`ros2-dev-workflow`）
+## 从可达目标开始
 
-如果不想在宿主机手动配置 Pinocchio / ROS 2 环境，可直接一键启动内置 ROS 2 Jazzy + Pinocchio + `roslibpy` + `pytest` 的可选开发容器（不影响本地原生用法）：
+下面的例子使用测试用七轴机构。将 JSON 中的模型路径、基座、末端、可动关节及固定状态替换为目标机器人的配置即可。URDF 路径相对 JSON 文件解析，长度用米，角度用弧度。
 
-```bash
-# Linux / macOS / WSL2：进入交互式容器终端
-./scripts/run_dev.sh
+```python
+from ik import GeneralPositionIK, GeneralVelocityIK, RobotConfig, Twist
 
-# 或直接通过容器执行测试
-./scripts/run_dev.sh pytest -v
+config = RobotConfig.from_json("tests/fixtures/redundant_arm.json")
+position = GeneralPositionIK(config)
+q = position.kinematics.nominal_q.copy()
+q[0] += 0.12
+target = position.forward_kinematics(q)
+result = position.solve(target)
+if not result.success:
+    raise RuntimeError(result.message)
+print(result.max_position_error, result.max_orientation_error)
+
+velocity = GeneralVelocityIK(config, kinematics=position.kinematics)
+step = velocity.solve(result.joint_positions, {"left": Twist((0.01, 0., 0.), frame="tool")})
+print(step.success, step.scale)
 ```
 
-```powershell
-# Windows (PowerShell + Docker Desktop)
-.\scripts\run_dev.ps1
-.\scripts\run_dev.ps1 pytest -v
-```
+## 边界和维护
 
-也支持在 VS Code 中直接 **Reopen in Container**（配置见 `.devcontainer/devcontainer.json`）。如需包含可选 CasADi 后端，可在构建时传 `INSTALL_CASADI=1`（或 Windows 下传 `-WithCasadi`）。
+- `GeneralPositionIK` 默认使用 LM。冗余机构可开启 `diversity=True` 获取候选，并通过 `validator` 做额外约束校验。可选 CasADi 离线导出命令需要显式传入 `python -m ik.gen_so --config robot.json`。
+- `GeneralVelocityIK` 支持独立链和共享腰部链、限位 QP 与直线跟踪。测试覆盖合成六轴、冗余七轴和腰部耦合双臂。
+- 数值求解通过仅表示满足请求的运动学约束。碰撞、执行时序、传感器标定和设备限幅由调用层检查。本分支没有设备通信入口。
+- 分支维护规则见 [AGENTS.md](AGENTS.md)。
