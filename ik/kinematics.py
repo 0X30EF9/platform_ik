@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import hashlib
-from pathlib import Path
+import logging
 import threading
 import xml.etree.ElementTree as ET
 
@@ -13,6 +13,9 @@ import pinocchio as pin
 
 from .config import EndEffectorConfig, RobotConfig
 from .types import Pose
+
+
+logger = logging.getLogger(__name__)
 
 
 class RobotKinematics:
@@ -51,7 +54,6 @@ class RobotKinematics:
 
         # Resolve active joints per end-effector on the full model.
         ee_active_names: dict[str, tuple[str, ...]] = {}
-        ee_source_info: dict[str, tuple[EndEffectorConfig, int, pin.SE3]] = {}
         full_movable_names = {
             self.full_model.names[jid]: jid
             for jid in range(1, self.full_model.njoints)
@@ -59,8 +61,7 @@ class RobotKinematics:
         }
 
         for ee in config.end_effectors:
-            parent_jid, base_placement, needs_custom_frame = self._resolve_ee_on_full_model(ee)
-            ee_source_info[ee.name] = (ee, parent_jid, base_placement)
+            parent_jid, _, _ = self._resolve_ee_on_full_model(ee)
 
             if ee.active_joints is not None:
                 missing = [n for n in ee.active_joints if n not in full_movable_names]
@@ -85,18 +86,34 @@ class RobotKinematics:
         for names in ee_active_names.values():
             active_union.update(names)
 
+        for field, values in (
+            ("locked_joint_positions", config.locked_joint_positions),
+            ("nominal_positions", config.nominal_positions),
+        ):
+            for name in values:
+                if name not in full_movable_names:
+                    raise ValueError(f"{field} references unknown or non-movable joint '{name}'")
+
         q_lock = pin.neutral(self.full_model)
         for jname, val in config.locked_joint_positions.items():
-            if jname in full_movable_names:
-                jid = full_movable_names[jname]
-                if self.full_model.joints[jid].nq == 1:
-                    q_lock[self.full_model.joints[jid].idx_q] = float(val)
+            if jname in active_union:
+                logger.warning("Ignoring locked_joint_positions for active joint '%s'", jname)
+                continue
+            joint = self.full_model.joints[full_movable_names[jname]]
+            if joint.nq == 1:
+                q_lock[joint.idx_q] = float(val)
 
         lock_ids = [
             jid
             for jid in range(1, self.full_model.njoints)
             if self.full_model.joints[jid].nq > 0 and self.full_model.names[jid] not in active_union
         ]
+        self._locked_joint_positions: dict[str, np.ndarray] = {}
+        for jid in lock_ids:
+            joint = self.full_model.joints[jid]
+            self._locked_joint_positions[self.full_model.names[jid]] = q_lock[
+                joint.idx_q : joint.idx_q + joint.nq
+            ].copy()
 
         if lock_ids:
             self.model = pin.buildReducedModel(self.full_model, lock_ids, q_lock)
@@ -127,6 +144,7 @@ class RobotKinematics:
 
         # Resolve base frame on reduced model.
         self.base_frame_id = self._resolve_frame_id(self.model, config.base_frame)
+        self._base_is_moving = int(self.model.frames[self.base_frame_id].parentJoint) != 0
 
         # Resolve or register end-effector frames on reduced model.
         self.ee_frame_ids: dict[str, int] = {}
@@ -181,20 +199,22 @@ class RobotKinematics:
             self._thread_local.data = data
         return data
 
+    @staticmethod
+    def _find_frame_id(model: pin.Model, frame_name: str) -> int:
+        # A link and a joint can share a name, making an untyped lookup ambiguous.
+        fid = model.getFrameId(frame_name, pin.FrameType.BODY)
+        return int(fid if fid < model.nframes else model.getFrameId(frame_name))
+
     def _resolve_frame_id(self, model: pin.Model, frame_name: str) -> int:
         if not frame_name or frame_name == "universe":
             return 0
-        # Prefer BODY frame when present, otherwise any frame type.
-        body_id = model.getFrameId(frame_name, pin.FrameType.BODY)
-        if body_id < model.nframes:
-            return int(body_id)
-        any_id = model.getFrameId(frame_name)
-        if any_id < model.nframes:
-            return int(any_id)
+        fid = self._find_frame_id(model, frame_name)
+        if fid < model.nframes:
+            return fid
         raise ValueError(f"Frame '{frame_name}' not found in URDF model")
 
     def _resolve_ee_on_full_model(self, ee: EndEffectorConfig) -> tuple[int, pin.SE3, bool]:
-        fid = self.full_model.getFrameId(ee.frame_name)
+        fid = self._find_frame_id(self.full_model, ee.frame_name)
         if fid < self.full_model.nframes:
             frame = self.full_model.frames[fid]
             return int(frame.parentJoint), frame.placement.copy(), ee.tool_offset is not None
@@ -211,27 +231,33 @@ class RobotKinematics:
         return jid, pin.SE3.Identity(), True
 
     def _attach_or_resolve_ee_on_reduced(self, ee: EndEffectorConfig) -> int:
-        fid = self.model.getFrameId(ee.frame_name)
-        if fid < self.model.nframes:
-            if ee.tool_offset is None:
-                return int(fid)
-            frame = self.model.frames[fid]
-            custom_name = f"{ee.name}__tcp"
-            placement = frame.placement * ee.tool_offset.to_se3()
-            self.model.addFrame(
-                pin.Frame(custom_name, frame.parentJoint, fid, placement, pin.FrameType.OP_FRAME)
-            )
-            return int(self.model.getFrameId(custom_name))
+        return self._attach_or_resolve_ee(self.model, ee)
 
-        assert ee.parent_joint is not None
-        if not self.model.existJointName(ee.parent_joint):
-            raise ValueError(
-                f"parent_joint '{ee.parent_joint}' is not active in reduced model for EE '{ee.name}'"
+    def _attach_or_resolve_ee(self, model: pin.Model, ee: EndEffectorConfig) -> int:
+        """Resolve the same TCP on either a reduced model or a full-model copy."""
+        fid = self._find_frame_id(model, ee.frame_name)
+        if fid < model.nframes:
+            if ee.tool_offset is None:
+                return fid
+            custom_name = f"{ee.name}__tcp"
+        else:
+            assert ee.parent_joint is not None
+            # buildReducedModel preserves a locked joint and its transform as a fixed frame.
+            kind = (
+                pin.FrameType.JOINT if model.existJointName(ee.parent_joint)
+                else pin.FrameType.FIXED_JOINT
             )
-        jid = int(self.model.getJointId(ee.parent_joint))
-        placement = pin.SE3.Identity() if ee.tool_offset is None else ee.tool_offset.to_se3()
-        self.model.addFrame(pin.Frame(ee.frame_name, jid, placement, pin.FrameType.OP_FRAME))
-        return int(self.model.getFrameId(ee.frame_name))
+            fid = model.getFrameId(ee.parent_joint, kind)
+            if fid >= model.nframes:
+                raise ValueError(f"parent_joint '{ee.parent_joint}' not found for EE '{ee.name}'")
+            custom_name = ee.frame_name
+
+        frame = model.frames[fid]
+        placement = frame.placement
+        if ee.tool_offset is not None:
+            placement = placement * ee.tool_offset.to_se3()
+        tcp = pin.Frame(custom_name, frame.parentJoint, fid, placement, pin.FrameType.OP_FRAME)
+        return int(model.addFrame(tcp))
 
     @staticmethod
     def _discover_chain_joints(
@@ -246,6 +272,8 @@ class RobotKinematics:
             if model.joints[jid].nq > 0:
                 joints.append(model.names[jid])
             jid = int(model.parents[jid])
+        if jid != stop_joint:
+            raise ValueError("End-effector is not a kinematic descendant of base_frame")
         joints.reverse()
         return tuple(joints)
 
@@ -363,26 +391,55 @@ class RobotKinematics:
         base_pose = data.oMf[self.base_frame_id]
         rel_pose = base_pose.inverse() * data.oMf[ee_id]
 
-        jac_world = np.asarray(
-            pin.getFrameJacobian(self.model, data, ee_id, pin.LOCAL_WORLD_ALIGNED),
-            dtype=float,
-        )
         cols = self.ee_v_indices[ee_name] if v_indices is None else v_indices
-        r_base_from_world = base_pose.rotation.T
-        jac_base = np.empty((6, len(cols)), dtype=float)
-        jac_base[:3, :] = r_base_from_world @ jac_world[:3, cols]
-        jac_base[3:, :] = r_base_from_world @ jac_world[3:, cols]
-        return rel_pose, jac_base
+        return rel_pose, self._relative_jacobian(
+            self.model, data, self.base_frame_id, ee_id, cols, base_is_moving=self._base_is_moving
+        )
+
+    @staticmethod
+    def _relative_jacobian(
+        model: pin.Model,
+        data: pin.Data,
+        base_id: int,
+        ee_id: int,
+        cols: Sequence[int] | np.ndarray,
+        *,
+        base_is_moving: bool,
+        tool_axes: bool = False,
+    ) -> np.ndarray:
+        """Relative twist at the TCP origin, with joint Jacobians and frames up to date."""
+        jac_ee = pin.getFrameJacobian(model, data, ee_id, pin.LOCAL_WORLD_ALIGNED).reshape(6, -1)
+        linear, angular = jac_ee[:3, cols], jac_ee[3:, cols]
+        if base_is_moving:
+            jac_base = pin.getFrameJacobian(
+                model, data, base_id, pin.LOCAL_WORLD_ALIGNED
+            ).reshape(6, -1)
+            # Transfer the base twist to the TCP origin before subtracting it.
+            r = data.oMf[ee_id].translation - data.oMf[base_id].translation
+            omega = jac_base[3:, cols]
+            linear = linear - jac_base[:3, cols] + pin.skew(r) @ omega
+            angular = angular - omega
+        rotation = data.oMf[ee_id if tool_axes else base_id].rotation.T
+        result = np.empty((6, len(cols)), dtype=float)
+        result[:3] = rotation @ linear
+        result[3:] = rotation @ angular
+        return result
 
     def config_fingerprint(self) -> str:
-        """Stable SHA-256 hash of URDF + base frame + EE frames + active joints."""
+        """Stable cache key for the resolved model, TCPs, posture and position limits."""
         hasher = hashlib.sha256()
         hasher.update(self.urdf_sha256.encode("utf-8"))
         hasher.update(f"|base={self.config.base_frame}".encode("utf-8"))
         for ee in self.config.end_effectors:
             hasher.update(
-                f"|ee={ee.name}:{ee.frame_name}:{self.ee_joint_names[ee.name]}".encode("utf-8")
+                f"|ee={ee.name}:{ee.frame_name}:{ee.parent_joint}:{self.ee_joint_names[ee.name]}".encode("utf-8")
             )
             if ee.tool_offset is not None:
                 hasher.update(ee.tool_offset.to_matrix().tobytes())
+        for name, values in sorted(self._locked_joint_positions.items()):
+            hasher.update(f"|locked={name}".encode("utf-8"))
+            hasher.update(values.tobytes())
+        hasher.update(self.nominal_q.tobytes())
+        hasher.update(self.lower_limits.tobytes())
+        hasher.update(self.upper_limits.tobytes())
         return hasher.hexdigest()[:16]
