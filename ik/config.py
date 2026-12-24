@@ -94,8 +94,10 @@ class PositionIKConfig:
     """Hyperparameters for general position IK.
 
     LM scales damping by the task Jacobian unless ``damping_mode="fixed"``.
-    ``trust_region_step`` limits each trial, while ``max_step_rad`` bounds the
-    entire solve relative to the initial posture. Set either to None to disable it.
+    ``max_step_rad`` bounds the entire solve relative to the initial posture.
+    For each LM trial, ``trust_region_step="auto"`` uses 0.12 when ``max_step_rad``
+    is set and 0.5 when it is None. A positive float sets the limit directly.
+    None disables per-trial limiting.
     """
 
     backend: str = "lm"
@@ -118,7 +120,7 @@ class PositionIKConfig:
     cache_dir: Path | None = None
     jit: bool = False
     damping_mode: str = "marquardt"
-    trust_region_step: float | None = 0.12
+    trust_region_step: float | str | None = "auto"
     proximal_fallback: bool = True
 
     def __post_init__(self) -> None:
@@ -126,11 +128,12 @@ class PositionIKConfig:
             raise ValueError("backend must be 'lm' or 'casadi'")
         if not isinstance(self.damping_mode, str) or self.damping_mode not in ("fixed", "relative", "marquardt"):
             raise ValueError("damping_mode must be 'fixed', 'relative' or 'marquardt'")
-        if self.trust_region_step is not None and (
-            isinstance(self.trust_region_step, bool) or not isinstance(self.trust_region_step, Real)
-            or not math.isfinite(self.trust_region_step) or self.trust_region_step <= 0.0
+        step = self.trust_region_step
+        if step is not None and not (
+            (isinstance(step, str) and step == "auto")
+            or (isinstance(step, Real) and not isinstance(step, bool) and math.isfinite(step) and step > 0.0)
         ):
-            raise ValueError("trust_region_step must be positive and finite")
+            raise ValueError("trust_region_step must be 'auto', None or a positive finite number")
         if not isinstance(self.proximal_fallback, bool):
             raise ValueError("proximal_fallback must be a boolean")
         if self.pos_weight < 0.0 or self.ori_weight < 0.0:
