@@ -41,6 +41,91 @@ class GenericPositionTests(unittest.TestCase):
         config = RobotConfig.from_json(Path(__file__).parent / "fixtures" / "redundant_arm.json")
         self.solver = GeneralPositionIK(config)
 
+    def test_lm_options(self):
+        cfg = PositionIKConfig()
+        self.assertEqual((cfg.damping_mode, cfg.trust_region_step, cfg.proximal_fallback),
+                         ("marquardt", 0.12, True))
+        for mode in ("fixed", "relative", "marquardt"):
+            replace(cfg, damping_mode=mode, trust_region_step=None, proximal_fallback=False)
+        for mode in ("adaptive", "", None):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "damping_mode"):
+                replace(cfg, damping_mode=mode)
+        for step in (0.0, -0.1, np.inf, -np.inf, np.nan, True, "0.1"):
+            with self.subTest(step=step), self.assertRaisesRegex(ValueError, "trust_region_step"):
+                replace(cfg, trust_region_step=step)
+        with self.assertRaisesRegex(ValueError, "proximal_fallback"):
+            replace(cfg, proximal_fallback=1)
+
+    def test_damping_invariant_to_task_weight_scale(self):
+        q = np.array([0.25, 1.19, -0.44, 0.01, -0.03, -1.23, 0.75])
+        target = self.solver.forward_kinematics([1.16, 1.56, -1.35, -0.03, 0.94, -2.12, 1.6])
+
+        def solve(mode, weight):
+            cfg = PositionIKConfig(damping_mode=mode, pos_weight=weight, ori_weight=weight)
+            solver = GeneralPositionIK(self.solver.robot_config, cfg)
+            return solver.solve(target, q_init=q, max_restarts=0)
+
+        # Fixed damping loses its effect near extension at the default lambda bounds.
+        self.assertTrue(solve("fixed", 1.0).success)
+        self.assertFalse(solve("fixed", 1e8).success)
+        for mode in ("marquardt", "relative"):
+            with self.subTest(mode=mode):
+                normal, scaled = solve(mode, 1.0), solve(mode, 1e8)
+                self.assertTrue(normal.success and scaled.success)
+                self.assertLess(scaled.max_position_error, 1e-4)
+                self.assertLess(scaled.max_orientation_error, 1e-4)
+                np.testing.assert_allclose(scaled.q, normal.q, rtol=0, atol=1e-8)
+
+    def test_static_target_reports_error_without_a_damping_diagonal(self):
+        cfg = self.solver.robot_config
+        static = EndEffectorConfig("static", cfg.base_frame, active_joints=())
+        solver = GeneralPositionIK(replace(cfg, end_effectors=(*cfg.end_effectors, static)))
+        for cap in (None, 0.25):
+            result = solver.solve({"static": Pose.from_rpy(0, 0, 0, x=1)}, max_step_rad=cap)
+            self.assertFalse(result.success)
+            self.assertEqual(result.max_position_error, 1.0)
+
+    def test_proximal_pull_recovers_without_restarts(self):
+        q = np.array([-0.134, 0.109, 0.048, -0.076, -0.061, 0.075, -0.145])
+        target = self.solver.forward_kinematics([-0.211, 0.237, 0.125, 0.106, 0.160, 0.238, -0.273])
+        primary = GeneralPositionIK(self.solver.robot_config, PositionIKConfig(proximal_fallback=False))
+        self.assertFalse(primary.solve(target, q_init=q, max_step_rad=0.25, max_restarts=0).success)
+        result = self.solver.solve(target, q_init=q, max_step_rad=0.25, max_restarts=0)
+        self.assertTrue(result.success, result.message)
+        self.assertLess(np.max(np.abs(result.q - q)), 0.25)
+
+    def test_bounded_restarts_escape_extended_arm_wall(self):
+        q = np.array([0.141, 0.077, -0.012, -0.106, 0.040, 0.127, 0.108])
+        target = self.solver.forward_kinematics([0.309, 0.192, 0.187, 0.065, -0.054, 0.317, -0.028])
+        legacy = PositionIKConfig(damping_mode="fixed", trust_region_step=None, proximal_fallback=False)
+        stuck = GeneralPositionIK(self.solver.robot_config, legacy).solve(target, q_init=q, max_step_rad=0.25)
+        self.assertFalse(stuck.success)
+        self.assertAlmostEqual(np.max(np.abs(stuck.q - q)), 0.25)
+        self.assertFalse(self.solver.solve(target, q_init=q, max_step_rad=0.25, max_restarts=0).success)
+
+        def recover(seed):
+            result = self.solver.solve(target, q_init=q, max_step_rad=0.25, rng_seed=seed)
+            self.assertTrue(result.success, result.message)
+            self.assertLess(np.max(np.abs(result.q - q)), 0.25)
+            self.assertLess(result.max_position_error, 1e-4)
+            self.assertLess(result.max_orientation_error, 1e-4)
+            return result.q
+
+        first = recover(42)
+        np.testing.assert_array_equal(first, recover(42))
+        self.assertFalse(np.allclose(first, recover(43)))
+
+    def test_timeout_during_proximal_pull_skips_polish_and_restarts(self):
+        target = {"left": Pose.from_rpy(0, 0, 0, x=10)}
+        with patch.object(self.solver, "_run_lm_attempt", wraps=self.solver._run_lm_attempt) as attempts:
+            # Charge one simulated second at the start of each attempt.
+            with patch("ik.position_ik.time.perf_counter", side_effect=lambda: float(attempts.call_count)):
+                result = self.solver.solve(target, max_step_rad=0.25, timeout_s=2.0, max_restarts=100)
+        self.assertFalse(result.success)
+        self.assertIn("timeout", result.message)
+        self.assertEqual(attempts.call_count, 2)
+        self.assertGreater(attempts.call_args.kwargs["proximal_weight"], 0.0)
+
     def test_reachable_fk_pairs(self):
         rng = np.random.default_rng(2026)
         kin = self.solver.kinematics
@@ -222,6 +307,38 @@ class IndependentArmTests(unittest.TestCase):
             config, PositionIKConfig(ori_weight=0, desired_limit_margin_rad=0)
         )
         self.targets = {"left": Pose.identity(), "right": Pose.from_rpy(0, 0, 0, x=0.35)}
+
+    def test_trial_step_override_and_proximal_task_cost(self):
+        kin = self.solver.kinematics
+        seed = kin.nominal_q.copy()
+        seed[2] = 0.45
+        target = {"left": Pose.from_rpy(0, 0, 0, y=0.5)}
+
+        def attempt(**kwargs):
+            return self.solver._run_lm_attempt(
+                target, seed, kin.nominal_q, kin.ee_q_indices["left"], kin.ee_v_indices["left"],
+                kin.lower_limits, kin.upper_limits, max_iter=1, pos_tol=1e-4, ori_tol=1e-4,
+                proximal_weight=100.0, **kwargs,
+            )
+
+        # Pulling the slide toward zero decreases the objective while raising task error.
+        self.assertAlmostEqual(attempt()[0][2], 0.45 - 0.12)
+        self.assertAlmostEqual(attempt(trust_region_step=0.03)[0][2], 0.45 - 0.03)
+        q, _, ok, pe, _, cost = attempt(trust_region_step=None)
+        self.assertFalse(ok)
+        self.assertAlmostEqual(q[2], 0.25, places=3)
+        self.assertAlmostEqual(cost, self.solver.ik_config.pos_weight * pe["left"] ** 2)
+
+    def test_step_cap_is_strict_at_both_walls(self):
+        rng = np.random.default_rng(17)
+        cap = 0.1
+        target = {"left": Pose.from_rpy(0, 0, 0, x=3, y=-3, z=3)}
+        for q in rng.uniform(-0.7, 0.7, (32, self.solver.nq)):
+            result = self.solver.solve(target, q_init=q, max_step_rad=cap, max_restarts=0)
+            jump = result.q - q
+            self.assertLessEqual(np.max(np.abs(jump)), cap)
+            np.testing.assert_allclose(jump[:4], [cap, cap, -cap, cap], rtol=0, atol=1e-15)
+            np.testing.assert_array_equal(result.q[4:], q[4:])
 
     def test_auto_discovery_rejects_non_ancestor_base(self):
         cfg = self.solver.robot_config
