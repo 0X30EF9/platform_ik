@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 import json
 import math
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -93,7 +94,12 @@ class RobotConfig:
 
 @dataclass(frozen=True)
 class PositionIKConfig:
-    """Hyperparameters for general position IK."""
+    """Hyperparameters for general position IK.
+
+    LM scales damping by the task Jacobian unless ``damping_mode="fixed"``.
+    ``trust_region_step`` limits each trial, while ``max_step_rad`` bounds the
+    entire solve relative to the initial posture. Set either to None to disable it.
+    """
 
     backend: str = "lm"
     pos_weight: float = 100.0
@@ -114,10 +120,22 @@ class PositionIKConfig:
     use_so: bool = False
     cache_dir: Path | None = None
     jit: bool = False
+    damping_mode: str = "marquardt"
+    trust_region_step: float | None = 0.12
+    proximal_fallback: bool = True
 
     def __post_init__(self) -> None:
         if self.backend not in ("lm", "casadi"):
             raise ValueError("backend must be 'lm' or 'casadi'")
+        if not isinstance(self.damping_mode, str) or self.damping_mode not in ("fixed", "relative", "marquardt"):
+            raise ValueError("damping_mode must be 'fixed', 'relative' or 'marquardt'")
+        if self.trust_region_step is not None and (
+            isinstance(self.trust_region_step, bool) or not isinstance(self.trust_region_step, Real)
+            or not math.isfinite(self.trust_region_step) or self.trust_region_step <= 0.0
+        ):
+            raise ValueError("trust_region_step must be positive and finite")
+        if not isinstance(self.proximal_fallback, bool):
+            raise ValueError("proximal_fallback must be a boolean")
         if self.pos_weight < 0.0 or self.ori_weight < 0.0:
             raise ValueError("task weights must be non-negative")
         if self.pos_weight == 0.0 and self.ori_weight == 0.0:

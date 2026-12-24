@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from types import EllipsisType
 from typing import Any
 
 import numpy as np
@@ -148,6 +149,10 @@ class GeneralPositionIK:
         branches so callers (e.g. MoveIt / FCL collision checkers) can pick a valid
         collision-free posture without falling back to slower solvers.
 
+        With ``max_step_rad``, all attempts stay within the initial joint box.
+        On a miss, LM can pull toward the initial posture and polish even when
+        ``max_restarts=0``. Set ``proximal_fallback=False`` to skip these stages.
+
         ``timeout_s`` is a cooperative budget across groups, restarts and validation.
         An in-flight validator or native solver call cannot be interrupted.
         Set ``rng_seed=None`` for fresh random restart seeds.
@@ -172,14 +177,15 @@ class GeneralPositionIK:
         step_cap = cfg.max_step_rad if max_step_rad is None else float(max_step_rad)
         restarts = cfg.max_restarts if max_restarts is None else int(max_restarts)
         max_cands = max(1, min(16, int(max_candidates)))
-        if step_cap is not None:
-            restarts = 0
 
         low = self.kinematics.lower_limits.copy()
         high = self.kinematics.upper_limits.copy()
         if step_cap is not None:
             low = np.maximum(low, q_start - step_cap)
             high = np.minimum(high, q_start + step_cap)
+            # Round only outward errors inward. nextafter cannot cross q_start.
+            np.nextafter(low, q_start, out=low, where=q_start - low > step_cap)
+            np.nextafter(high, q_start, out=high, where=high - q_start > step_cap)
 
         def _make_candidate(
             q_vec: np.ndarray,
@@ -231,7 +237,7 @@ class GeneralPositionIK:
                     g_q, g_iters, g_ok, g_pos, g_ori, g_msg, g_cands = self._solve_group_lm(
                         group_targets, q_sol, q_start, low, high,
                         max_iter=max_iter, pos_tol=pos_tol, ori_tol=ori_tol,
-                        max_restarts=restarts, diversity=sample,
+                        max_restarts=restarts, diversity=sample, step_cap=step_cap,
                         max_candidates=max(8, max_cands) if validator is not None else max_cands,
                         deadline=deadline, rng_seed=rng_seed,
                     )
@@ -630,8 +636,15 @@ class GeneralPositionIK:
         pos_tol: float,
         ori_tol: float,
         deadline: float | None = None,
+        damping_mode: str | None = None,
+        trust_region_step: float | None | EllipsisType = ...,
+        proximal_weight: float = 0.0,
+        damping_init: float | None = None,
     ) -> tuple[np.ndarray, int, bool, dict[str, float], dict[str, float], float]:
+        """Minimize the regularized objective, returning only the task cost for ranking."""
         cfg = self.ik_config
+        mode = cfg.damping_mode if damping_mode is None else damping_mode
+        step_limit = cfg.trust_region_step if trust_region_step is ... else trust_region_step
         data = self.kinematics.get_data()
         q = q_seed.copy()
         q_nom_sub = self.kinematics.nominal_q[q_indices]
@@ -640,8 +653,8 @@ class GeneralPositionIK:
         high_sub = high[q_indices]
         n = len(q_indices)
 
-        lam = cfg.damping_init
-        r_vec, j_mat, pos_errs, ori_errs, cost = self._eval_group_errors(
+        lam = cfg.damping_init if damping_init is None else damping_init
+        r_vec, j_mat, pos_errs, ori_errs, task_cost = self._eval_group_errors(
             q, group_targets, data, compute_jacobians=True, v_indices=v_indices
         )
         assert j_mat is not None
@@ -651,28 +664,49 @@ class GeneralPositionIK:
             o_ok = cfg.ori_weight == 0.0 or max(oe.values()) < ori_tol
             return p_ok and o_ok
 
-        if _within_tol(pos_errs, ori_errs):
-            return q, 0, True, pos_errs, ori_errs, cost
+        initial_ok = _within_tol(pos_errs, ori_errs)
+        if initial_ok or not n:
+            return q, 0, initial_ok, pos_errs, ori_errs, task_cost
 
         eye_n = np.eye(n, dtype=float)
+        use_nullspace = proximal_weight == 0.0 and n > j_mat.shape[0] and (
+            cfg.posture_weight > 0.0 or cfg.smooth_weight > 0.0 or cfg.limit_repulsion_weight > 0.0
+        )
+        null_scales = (1.0, 0.0) if mode == "fixed" else (1.0, 0.5, 0.0)
         iters = 0
         for iters in range(1, max_iter + 1):
             if _expired(deadline):
                 break
+            q_sub = q[q_indices]
             jt_j = j_mat.T @ j_mat
             jt_r = j_mat.T @ r_vec
+            # The pull toward the anchor must not affect the damping scale.
+            damping = eye_n
+            if mode != "fixed":
+                diag_task = np.diag(jt_j)
+                max_diag = max(1.0, float(np.max(diag_task)))
+                if mode == "relative":
+                    damping = max_diag * eye_n
+                else:
+                    damping = np.diag(np.maximum(diag_task, 1e-6 * max_diag))
 
-            # Secondary posture + smoothness + limit-repulsion step projected into the task nullspace
-            # so redundant DOFs stay comfortable and away from bounds without biasing pose accuracy.
-            sec_grad = (
-                cfg.posture_weight * (q_nom_sub - q[q_indices])
-                + cfg.smooth_weight * (q_anc_sub - q[q_indices])
-                + cfg.limit_repulsion_weight * self._limit_repulsion_gradient(q[q_indices], low_sub, high_sub)
-            )
+            cost = task_cost
+            sec_grad = None
+            if proximal_weight > 0.0:
+                anchor_delta = q_anc_sub - q_sub
+                cost += proximal_weight * float(anchor_delta @ anchor_delta)
+                jt_j += proximal_weight * eye_n
+                jt_r += proximal_weight * anchor_delta
+            elif use_nullspace:
+                sec_grad = (
+                    cfg.posture_weight * (q_nom_sub - q_sub)
+                    + cfg.smooth_weight * (q_anc_sub - q_sub)
+                    + cfg.limit_repulsion_weight * self._limit_repulsion_gradient(q_sub, low_sub, high_sub)
+                )
 
             accepted = False
             while lam <= cfg.damping_max and not _expired(deadline):
-                h_mat = jt_j + lam * eye_n
+                h_mat = jt_j + lam * damping
                 try:
                     dq_task = np.linalg.solve(h_mat, jt_r)
                 except np.linalg.LinAlgError:
@@ -680,7 +714,6 @@ class GeneralPositionIK:
                     continue
 
                 # Active-set re-solve when variables are pinned against bounds and pushing outward.
-                q_sub = q[q_indices]
                 blocked = ((q_sub <= low_sub + 1e-9) & (dq_task < 0.0)) | (
                     (q_sub >= high_sub - 1e-9) & (dq_task > 0.0)
                 )
@@ -694,18 +727,17 @@ class GeneralPositionIK:
                     h_free, jt_j_free = h_mat[subspace], jt_j[subspace]
                     try:
                         dq_free = np.linalg.solve(h_free, jt_r[free])
+                        if mode != "fixed" and proximal_weight == 0.0:
+                            # Refine the free step once to reduce damping bias at a pinned joint.
+                            dq_free += np.linalg.solve(h_free, jt_r[free] - jt_j_free @ dq_free)
                         dq_task = np.zeros(n, dtype=float)
                         dq_task[free] = dq_free
                     except np.linalg.LinAlgError:
                         lam *= 10.0
                         continue
 
-                # Compute nullspace-projected secondary motion (active only for redundant chains).
-                if (
-                    cfg.posture_weight > 0.0
-                    or cfg.smooth_weight > 0.0
-                    or cfg.limit_repulsion_weight > 0.0
-                ) and n > j_mat.shape[0]:
+                null_step = None
+                if sec_grad is not None:
                     try:
                         null_step = np.zeros_like(dq_task)
                         null_step[free] = sec_grad[free] - np.linalg.solve(
@@ -714,46 +746,45 @@ class GeneralPositionIK:
                         step_norm = float(np.linalg.norm(null_step))
                         if step_norm > 0.2:
                             null_step *= 0.2 / step_norm
-                        dq_with_null = dq_task + null_step
-                        q_trial = q.copy()
-                        q_trial[q_indices] = np.clip(q_sub + dq_with_null, low_sub, high_sub)
-                        _, _, pe_t, oe_t, cost_t = self._eval_group_errors(
-                            q_trial, group_targets, data, compute_jacobians=False, v_indices=v_indices
-                        )
-                        if cost_t < cost or (
-                            _within_tol(pe_t, oe_t)
-                            and cost_t <= cost * 1.05 + 1e-12
-                            and self._limit_margin(q_trial, q_indices, low, high)
-                            > self._limit_margin(q, q_indices, low, high)
-                        ):
-                            q = q_trial
-                            cost = cost_t
-                            pos_errs, ori_errs = pe_t, oe_t
-                            lam = max(cfg.damping_min, lam * 0.35)
-                            accepted = True
-                            break
                     except np.linalg.LinAlgError:
-                        pass
+                        null_step = None
 
-                if _expired(deadline):
+                # Backtrack the secondary motion before abandoning it for a task-only trial.
+                scales = null_scales if null_step is not None else (0.0,)
+                for alpha in scales:
+                    if _expired(deadline):
+                        break
+                    dq = dq_task
+                    if alpha and null_step is not None:
+                        dq = dq_task + alpha * null_step
+                    if step_limit is not None:
+                        dn = float(np.max(np.abs(dq)))
+                        if dn > step_limit:
+                            dq *= step_limit / dn
+                    trial_sub = np.clip(q_sub + dq, low_sub, high_sub)
+                    if not alpha and np.linalg.norm(trial_sub - q_sub) < 1e-12:
+                        return q, iters, False, pos_errs, ori_errs, task_cost
+                    q_trial = q.copy()
+                    q_trial[q_indices] = trial_sub
+                    _, _, pe_t, oe_t, task_t = self._eval_group_errors(
+                        q_trial, group_targets, data, compute_jacobians=False, v_indices=v_indices
+                    )
+                    cost_t = task_t
+                    if proximal_weight > 0.0:
+                        delta = q_anc_sub - trial_sub
+                        cost_t += proximal_weight * float(delta @ delta)
+                    if cost_t < cost or (
+                        alpha and _within_tol(pe_t, oe_t)
+                        and cost_t <= cost * 1.05 + 1e-12
+                        and self._limit_margin(q_trial, q_indices, low, high)
+                        > self._limit_margin(q, q_indices, low, high)
+                    ):
+                        q, pos_errs, ori_errs, task_cost = q_trial, pe_t, oe_t, task_t
+                        lam = max(cfg.damping_min, lam * 0.35)
+                        accepted = True
+                        break
+                if accepted:
                     break
-                q_trial = q.copy()
-                q_trial[q_indices] = np.clip(q_sub + dq_task, low_sub, high_sub)
-                step_delta = float(np.linalg.norm(q_trial[q_indices] - q_sub))
-                if step_delta < 1e-12:
-                    break
-
-                _, _, pe_t, oe_t, cost_t = self._eval_group_errors(
-                    q_trial, group_targets, data, compute_jacobians=False, v_indices=v_indices
-                )
-                if cost_t < cost:
-                    q = q_trial
-                    cost = cost_t
-                    pos_errs, ori_errs = pe_t, oe_t
-                    lam = max(cfg.damping_min, lam * 0.35)
-                    accepted = True
-                    break
-
                 lam *= 5.0
 
             if not accepted or _expired(deadline):
@@ -776,14 +807,20 @@ class GeneralPositionIK:
                         ori_tol=ori_tol,
                         deadline=deadline,
                     )
-                return q, iters, True, pos_errs, ori_errs, cost
+                    task_cost = sum(
+                        cfg.pos_weight * pos_errs[k] ** 2 + cfg.ori_weight * ori_errs[k] ** 2
+                        for k in group_targets
+                    )
+                return q, iters, True, pos_errs, ori_errs, task_cost
 
-            r_vec, j_mat, pos_errs, ori_errs, cost = self._eval_group_errors(
+            if iters == max_iter:
+                break
+            r_vec, j_mat, pos_errs, ori_errs, task_cost = self._eval_group_errors(
                 q, group_targets, data, compute_jacobians=True, v_indices=v_indices
             )
             assert j_mat is not None
 
-        return q, iters, _within_tol(pos_errs, ori_errs), pos_errs, ori_errs, cost
+        return q, iters, _within_tol(pos_errs, ori_errs), pos_errs, ori_errs, task_cost
 
     def _solve_group_lm(
         self,
@@ -798,6 +835,7 @@ class GeneralPositionIK:
         ori_tol: float,
         max_restarts: int,
         diversity: bool = False,
+        step_cap: float | None = None,
         max_candidates: int = 8,
         deadline: float | None = None,
         rng_seed: int | None = 42,
@@ -812,24 +850,32 @@ class GeneralPositionIK:
     ]:
         q_indices, v_indices = self._group_joint_indices(tuple(group_targets.keys()))
 
-        effective_restarts = max(max_restarts, 6) if diversity else max_restarts
+        cfg = self.ik_config
+        fallback = step_cap is not None and cfg.proximal_fallback and not diversity
+        if step_cap is not None:
+            q_base = np.clip(q_base, low, high)
 
         def restart_seeds() -> Iterator[np.ndarray]:
             # Generate lazily so large restart counts never delay the first attempt.
             yield q_base
-            if effective_restarts < 1:
+            remaining = max(max_restarts, 6) if diversity else max_restarts
+            if remaining < 1:
                 return
             lo, hi = low[q_indices], high[q_indices]
-            nominal = q_base.copy()
-            nominal[q_indices] = np.clip(self.kinematics.nominal_q[q_indices], lo, hi)
-            yield nominal
-            if effective_restarts < 2:
-                return
-            midpoint = q_base.copy()
-            midpoint[q_indices] = 0.5 * (lo + hi)
-            yield midpoint
+            inset = 0.15 * (hi - lo) if fallback else 0.0
+            nominal = np.clip(self.kinematics.nominal_q[q_indices], lo + inset, hi - inset)
+            for sub in (nominal, 0.5 * (lo + hi)):
+                # The midpoint of an unclipped step box is already the primary seed.
+                if fallback and np.max(np.abs(sub - q_base[q_indices])) < 1e-12:
+                    continue
+                seed = q_base.copy()
+                seed[q_indices] = sub
+                yield seed
+                remaining -= 1
+                if not remaining:
+                    return
             rng = np.random.default_rng(rng_seed)
-            for _ in range(effective_restarts - 2):
+            for _ in range(remaining):
                 rnd = q_base.copy()
                 rnd[q_indices] = lo + rng.uniform(0.15, 0.85, size=len(q_indices)) * (hi - lo)
                 yield rnd
@@ -841,21 +887,20 @@ class GeneralPositionIK:
         total_iters = 0
         converged_raw: list[_GroupCandidate] = []
 
-        for seed in restart_seeds():
-            if _expired(deadline):
-                break
+        def attempt(
+            seed: np.ndarray,
+            iterations: int,
+            *,
+            mode: str = cfg.damping_mode,
+            step: float | None = cfg.trust_region_step,
+            weight: float = 0.0,
+            init: float | None = None,
+        ) -> tuple[np.ndarray, bool]:
+            nonlocal best_q, best_pos, best_ori, best_cost, total_iters
             q_cand, iters, ok, pe, oe, cost = self._run_lm_attempt(
-                group_targets,
-                seed,
-                q_anchor,
-                q_indices,
-                v_indices,
-                low,
-                high,
-                max_iter=max_iter,
-                pos_tol=pos_tol,
-                ori_tol=ori_tol,
-                deadline=deadline,
+                group_targets, seed, q_anchor, q_indices, v_indices, low, high,
+                max_iter=iterations, pos_tol=pos_tol, ori_tol=ori_tol, deadline=deadline,
+                damping_mode=mode, trust_region_step=step, proximal_weight=weight, damping_init=init,
             )
             total_iters += iters
             if cost < best_cost:
@@ -863,8 +908,37 @@ class GeneralPositionIK:
             if ok:
                 margin = self._limit_margin(q_cand, q_indices, low, high)
                 converged_raw.append((q_cand, pe, oe, margin))
-                if not diversity and margin >= self.ik_config.desired_limit_margin_rad:
-                    return q_cand, total_iters, True, pe, oe, "converged", [(q_cand, pe, oe, margin)]
+            return q_cand, ok
+
+        for i, seed in enumerate(restart_seeds()):
+            if _expired(deadline):
+                break
+            if not fallback or i == 0:
+                _, ok = attempt(seed, min(max_iter, 45) if fallback else max_iter)
+                if _expired(deadline) or not q_indices.size:
+                    break
+                if ok and not diversity:
+                    q, pe, oe, margin = converged_raw[-1]
+                    if fallback or margin >= cfg.desired_limit_margin_rad:
+                        return q, total_iters, True, pe, oe, "converged", [converged_raw[-1]]
+                if not fallback:
+                    continue
+
+            # Pull toward the original posture, then remove the bias for exact polish.
+            # Interior restarts use a weaker pull so they can explore other branches.
+            task_scale = max(cfg.pos_weight, cfg.ori_weight, 1.0)
+            iterations = min(max_iter, 60)
+            limit = cfg.trust_region_step if cfg.trust_region_step is not None else math.inf
+            pulled, ok = attempt(
+                seed, iterations, mode="relative", step=min(limit, 0.06),
+                weight=(1e-6 if i == 0 else 1e-7) * task_scale,
+                init=min(cfg.damping_max, max(cfg.damping_init, 1e-2)),
+            )
+            if ok or _expired(deadline):
+                break
+            _, ok = attempt(pulled, iterations, mode="marquardt", step=min(limit, 0.04))
+            if ok or _expired(deadline):
+                break
 
         if diversity and converged_raw and not _expired(deadline):
             sweep_bases = [converged_raw[0][0]]
