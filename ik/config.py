@@ -95,9 +95,17 @@ class PositionIKConfig:
 
     LM scales damping by the task Jacobian unless ``damping_mode="fixed"``.
     ``max_step_rad`` bounds the entire solve relative to the initial posture.
-    For each LM trial, ``trust_region_step="auto"`` uses 0.12 when ``max_step_rad``
-    is set and 0.5 when it is None. A positive float sets the limit directly.
-    None disables per-trial limiting.
+    With ``trust_region_step="auto"``, the adaptive infinity-norm radius starts
+    at its floor of 0.5, or 0.12 when ``max_step_rad`` is set. Good agreement
+    between actual and predicted cost reduction lets the radius expand. Poor
+    agreement or rejection shrinks it toward that floor. LM damping handles
+    further step-size backtracking.
+    A positive float fixes the per-trial limit. None disables it.
+
+    URDF ``continuous`` joints always wrap on S¹. With LM, ``wrap_full_turn_joints=True``
+    also treats scalar revolute joints spanning at least 2*pi - 1e-6 radians as
+    seamless. Leave this off for physical stops or cable limits. Capped solves
+    return unwrapped angles relative to the start, possibly beyond the seam.
     """
 
     backend: str = "lm"
@@ -122,6 +130,7 @@ class PositionIKConfig:
     damping_mode: str = "marquardt"
     trust_region_step: float | str | None = "auto"
     proximal_fallback: bool = True
+    wrap_full_turn_joints: bool = False
 
     def __post_init__(self) -> None:
         if self.backend not in ("lm", "casadi"):
@@ -136,6 +145,10 @@ class PositionIKConfig:
             raise ValueError("trust_region_step must be 'auto', None or a positive finite number")
         if not isinstance(self.proximal_fallback, bool):
             raise ValueError("proximal_fallback must be a boolean")
+        if not isinstance(self.wrap_full_turn_joints, bool):
+            raise ValueError("wrap_full_turn_joints must be a boolean")
+        if self.wrap_full_turn_joints and self.backend == "casadi":
+            raise ValueError("wrap_full_turn_joints requires the 'lm' backend")
         if self.pos_weight < 0.0 or self.ori_weight < 0.0:
             raise ValueError("task weights must be non-negative")
         if self.pos_weight == 0.0 and self.ori_weight == 0.0:

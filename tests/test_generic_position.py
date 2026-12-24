@@ -1,4 +1,5 @@
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -57,17 +58,29 @@ class GenericPositionTests(unittest.TestCase):
                 replace(cfg, trust_region_step=step)
         with self.assertRaisesRegex(ValueError, "proximal_fallback"):
             replace(cfg, proximal_fallback=1)
+        self.assertIs(cfg.wrap_full_turn_joints, False)
+        for value in (1, "true", None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "wrap_full_turn_joints"):
+                replace(cfg, wrap_full_turn_joints=value)
+        with self.assertRaisesRegex(ValueError, "wrap_full_turn_joints"):
+            replace(cfg, wrap_full_turn_joints=True, backend="casadi")
+        self.assertIn("adaptive", PositionIKConfig.__doc__.lower())
+        self.assertIn("wrap_full_turn_joints", PositionIKConfig.__doc__)
 
     def test_damping_invariant_to_task_weight_scale(self):
         q = np.array([0.25, 1.19, -0.44, 0.01, -0.03, -1.23, 0.75])
         target = self.solver.forward_kinematics([1.16, 1.56, -1.35, -0.03, 0.94, -2.12, 1.6])
 
-        def solve(mode, weight):
-            cfg = PositionIKConfig(damping_mode=mode, pos_weight=weight, ori_weight=weight)
+        def solve(mode, weight, step="auto"):
+            cfg = PositionIKConfig(
+                damping_mode=mode, pos_weight=weight, ori_weight=weight, trust_region_step=step,
+            )
             solver = GeneralPositionIK(self.solver.robot_config, cfg)
             return solver.solve(target, q_init=q, max_restarts=0)
 
-        # Fixed damping loses its effect near extension at the default lambda bounds.
+        # At a fixed radius, fixed damping loses its effect near extension.
+        self.assertTrue(solve("fixed", 1.0, 0.5).success)
+        self.assertFalse(solve("fixed", 1e8, 0.5).success)
         self.assertTrue(solve("fixed", 1.0).success)
         self.assertFalse(solve("fixed", 1e8).success)
         for mode in ("marquardt", "relative"):
@@ -298,6 +311,156 @@ class GenericPositionTests(unittest.TestCase):
         self.assertFalse(self.solver.solve({"left": Pose.from_rpy(0, 0, 0, x=10, y=0, z=0)}).success)
         with self.assertRaises(ValueError):
             Pose.from_pos_quat([0, 0, 0], [0, 0, 0, 0])
+
+
+class RotaryJointTests(unittest.TestCase):
+    def _config(self, kind="revolute", *, active=("yaw",), limit=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "rotary.urdf"
+        if limit is None:
+            limit = f'<limit lower="{-np.pi}" upper="{np.pi}" effort="5" velocity="2"/>'
+        path.write_text(f"""<robot name="rotary">
+          <link name="base_link"/><link name="rotor"/><link name="slide"/><link name="wrist"/><link name="tcp"/>
+          <joint name="yaw" type="{kind}">
+            <parent link="base_link"/><child link="rotor"/><axis xyz="0 0 1"/>{limit}
+          </joint>
+          <joint name="lift" type="prismatic">
+            <parent link="rotor"/><child link="slide"/><origin xyz="1 0 0"/><axis xyz="0 0 1"/>
+            <limit lower="-5" upper="5" effort="5" velocity="1"/>
+          </joint>
+          <joint name="pitch" type="revolute">
+            <parent link="slide"/><child link="wrist"/><axis xyz="0 1 0"/>
+            <limit lower="-1" upper="1" effort="5" velocity="1"/>
+          </joint>
+          <joint name="roll" type="revolute">
+            <parent link="wrist"/><child link="tcp"/><axis xyz="1 0 0"/>
+            <limit lower="-1" upper="1" effort="5" velocity="1"/>
+          </joint>
+        </robot>""", encoding="utf-8")
+        return RobotConfig(path, (EndEffectorConfig("tip", "tcp", active_joints=active),))
+
+    def test_auto_expands_on_linear_yaw_but_respects_step_box(self):
+        robot = self._config()
+        for step, cap, expected in (("auto", None, 1.5), (0.5, None, 1.0), ("auto", 0.3, 0.3)):
+            with self.subTest(step=step, cap=cap):
+                cfg = PositionIKConfig(pos_weight=0, trust_region_step=step, proximal_fallback=False)
+                solver = GeneralPositionIK(robot, cfg)
+                target = solver.forward_kinematics([2.2])
+                result = solver.solve(target, max_iterations=2, max_restarts=0, max_step_rad=cap)
+                self.assertAlmostEqual(result.q[0], expected)
+                if cap is not None:
+                    self.assertLessEqual(abs(result.q[0]), cap)
+
+    def test_auto_shrinks_on_rejection_and_poor_agreement(self):
+        solver = GeneralPositionIK(self._config(), PositionIKConfig(ori_weight=0))
+        target = {"tip": Pose.from_rpy(0, 0, 0, x=3, y=3)}
+        with patch.object(solver, "_eval_group_errors", wraps=solver._eval_group_errors) as calls:
+            solver.solve(target, max_iterations=3, max_restarts=0)
+        trials = [c.args[0][0] for c in calls.call_args_list if not c.kwargs["compute_jacobians"]]
+        # Good agreement expands the radius to 1.0. Rejection at 1.5 restores
+        # the 0.5 floor. Poor agreement at 1.0 and another rejection keep it there.
+        np.testing.assert_allclose(trials[:5], [0.5, 1.5, 1.0, 0.5, 0.5])
+
+    def test_continuous_loading_and_locking(self):
+        robot = self._config("continuous", limit="")
+        source = robot.urdf_path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "bounded independent scalar joints"):
+            RobotKinematics(robot, strict_urdf_check=True)
+        kin = RobotKinematics(robot)
+        self.assertEqual(robot.urdf_path.read_bytes(), source)
+        self.assertEqual(kin.urdf_sha256, hashlib.sha256(source).hexdigest())
+        self.assertEqual((kin.nq, kin.nv), (1, 1))
+        self.assertEqual(kin.continuous_joint_names, ("yaw",))
+        np.testing.assert_array_equal(kin.continuous_mask, [True])
+        self.assertEqual(kin.velocity_limits[0], 0.0)
+        fingerprint = kin.config_fingerprint()
+        self.assertNotEqual(fingerprint, RobotKinematics(self._config()).config_fingerprint())
+        with patch.object(kin, "continuous_joint_names", ()):
+            self.assertNotEqual(fingerprint, kin.config_fingerprint())
+        ee = EndEffectorConfig("tip", "tcp", active_joints=("lift",))
+        locked = RobotKinematics(replace(robot, end_effectors=(ee,), locked_joint_positions={"yaw": 0.7}))
+        self.assertEqual(locked.continuous_joint_names, ())
+        np.testing.assert_allclose(
+            locked.forward_kinematics([0])["tip"].to_matrix(),
+            kin.forward_kinematics([0.7])["tip"].to_matrix(),
+        )
+
+    def test_seam_crossing_and_strict_step_cap(self):
+        def validator(q):
+            self.assertTrue(-np.pi <= q[0] < np.pi)
+            return True
+
+        start, end = np.pi - 0.04, -np.pi + 0.04
+        for kind in ("revolute", "continuous"):
+            with self.subTest(kind=kind):
+                robot = self._config(kind)
+                solver = GeneralPositionIK(robot)
+                target = solver.forward_kinematics([end])
+                if kind == "revolute":
+                    blocked = solver.solve(target, q_init=[start], max_step_rad=0.1)
+                    self.assertFalse(blocked.success)
+                    self.assertLessEqual(blocked.q[0], np.pi)
+                    solver = GeneralPositionIK(robot, PositionIKConfig(wrap_full_turn_joints=True))
+                self.assertEqual(solver.kinematics.velocity_limits[0], 2.0)
+                result = solver.solve(target, q_init=[start], max_restarts=0, validator=validator)
+                self.assertTrue(result.success, result.message)
+                self.assertAlmostEqual(result.q[0], end, delta=1e-4)
+                self.assertEqual(result.min_limit_margin, np.inf)
+                with np.errstate(invalid="raise"):
+                    diverse = solver.solve(target, q_init=[start], diversity=True, validator=validator)
+                self.assertTrue(diverse.success, diverse.message)
+                for candidate in diverse.candidates:
+                    self.assertTrue(-np.pi <= candidate.q[0] < np.pi)
+                bounded = solver.solve(target, q_init=[start], max_step_rad=0.1)
+                self.assertTrue(bounded.success, bounded.message)
+                self.assertGreater(bounded.q[0], np.pi)
+                self.assertLessEqual(abs(bounded.q[0] - start), 0.1)
+                self.assertEqual(bounded.min_limit_margin, np.inf)
+                # The return trip hits the step box. Reuse the unwrapped result as input.
+                back = solver.solve(
+                    solver.forward_kinematics([start]), q_init=bounded.joint_positions, max_step_rad=0.06,
+                )
+                self.assertFalse(back.success)
+                self.assertLess(back.q[0], np.pi)
+                self.assertLessEqual(abs(back.q[0] - bounded.q[0]), 0.06)
+
+    def test_wrapped_only_step_box_does_not_trigger_margin_restarts(self):
+        solver = GeneralPositionIK(self._config("continuous"), PositionIKConfig(proximal_fallback=False))
+        start = [np.pi + 0.2]
+        result = solver.solve(solver.forward_kinematics(start), q_init=start, max_step_rad=0.05)
+        self.assertTrue(result.success, result.message)
+        self.assertEqual(result.iterations, 0)
+        np.testing.assert_array_equal(result.q, start)
+
+    def test_full_turn_excludes_slides_and_short_spans_during_polish(self):
+        cfg = PositionIKConfig(wrap_full_turn_joints=True, ori_weight=0, limit_repulsion_weight=0)
+        solver = GeneralPositionIK(self._config(active=None), cfg)
+        np.testing.assert_array_equal(solver.kinematics.revolute_mask, [True, False, True, True])
+        np.testing.assert_array_equal(solver._wrapped_mask(), [True, False, False, False])
+        target = solver.forward_kinematics([0.05, 0.2, 0, 0])
+        with np.errstate(invalid="raise"):
+            result = solver.solve(target, q_init={"roll": 0.99}, max_restarts=0)
+        self.assertTrue(result.success, result.message)
+        self.assertGreater(result.min_limit_margin, 0.1)
+        self.assertAlmostEqual(result.min_limit_margin, 1 - abs(result.q[-1]))
+
+    def test_full_turn_nearest_equivalent_and_roundoff_gap(self):
+        solver = GeneralPositionIK(self._config(), PositionIKConfig(wrap_full_turn_joints=True))
+        kin = solver.kinematics
+        kin.upper_limits[0] = 2 * np.pi
+        anchor = np.array([2 * np.pi - 0.1])
+        wrap = solver._wrap_angles_for_limits
+        q = wrap(np.array([-0.2]), solver._wrapped_mask(), anchor, None)
+        self.assertAlmostEqual(q[0], 2 * np.pi - 0.2)
+        kin.upper_limits[0] = np.pi - 5e-7
+        q = wrap(np.array([np.pi - 1e-7]), solver._wrapped_mask(), np.array([np.pi - 0.1]), None)
+        self.assertTrue(-np.pi <= q[0] <= kin.upper_limits[0])
+        target = solver.forward_kinematics([np.pi - 1e-7])
+        result = solver.solve(target, q_init=[np.pi - 0.04], pos_tolerance=1e-9, max_restarts=0)
+        self.assertFalse(result.success)
+        actual = solver.forward_kinematics(result.q)["tip"]
+        self.assertAlmostEqual(result.max_position_error, np.linalg.norm(actual.position - target["tip"].position))
 
 
 class IndependentArmTests(unittest.TestCase):
