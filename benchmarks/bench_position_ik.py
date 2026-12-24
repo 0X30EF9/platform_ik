@@ -113,6 +113,8 @@ def main() -> None:
                         help="auto, float or none")
     parser.add_argument("--proximal-fallback", action=argparse.BooleanOptionalAction,
                         default=defaults.proximal_fallback)
+    parser.add_argument("--wrap-full-turn-joints", action=argparse.BooleanOptionalAction,
+                        default=False, help="treat full-turn revolute joints as seamless")
     parser.add_argument("--max-step-rad", type=optional_float, default=0.25, help="float or none")
     parser.add_argument("--max-restarts", type=int, help="override the restart budget for both profiles")
     parser.add_argument("--pos-weight", type=float, default=defaults.pos_weight)
@@ -126,6 +128,7 @@ def main() -> None:
     cfg = PositionIKConfig(
         damping_mode=args.damping_mode or defaults.damping_mode, trust_region_step=args.trust_region_step,
         proximal_fallback=args.proximal_fallback, max_step_rad=args.max_step_rad,
+        wrap_full_turn_joints=args.wrap_full_turn_joints,
         max_restarts=defaults.max_restarts if args.max_restarts is None else args.max_restarts,
         pos_weight=args.pos_weight, ori_weight=args.ori_weight,
     )
@@ -135,7 +138,8 @@ def main() -> None:
         kin, cases = fixture_cases(args.count or 64)
     frames = ", ".join(ee.frame_name for ee in kin.config.end_effectors)
     print(f"{kin.config.urdf_path.name}  sha256={kin.urdf_sha256[:12]}  {kin.config.base_frame} -> {frames}")
-    print(f"max_step_rad={cfg.max_step_rad}  pos_weight={cfg.pos_weight:g}  ori_weight={cfg.ori_weight:g}")
+    print(f"max_step_rad={cfg.max_step_rad}  pos_weight={cfg.pos_weight:g}  ori_weight={cfg.ori_weight:g}  "
+          f"wrap_full_turn_joints={cfg.wrap_full_turn_joints}")
     if args.damping_mode is None:
         # The legacy solver disabled restarts for capped solves.
         legacy = replace(cfg, damping_mode="fixed", trust_region_step=None, proximal_fallback=False)

@@ -39,7 +39,8 @@ class RobotKinematics:
         urdf_bytes = urdf_path.read_bytes()
         self.urdf_sha256 = hashlib.sha256(urdf_bytes).hexdigest()
 
-        xml_joints = ET.fromstring(urdf_bytes).findall("joint")
+        root = ET.fromstring(urdf_bytes)
+        xml_joints = root.findall("joint")
         if strict_urdf_check:
             if any(
                 joint.get("type") not in {"fixed", "revolute", "prismatic"}
@@ -48,7 +49,25 @@ class RobotKinematics:
             ):
                 raise ValueError("URDF must use a fixed base and bounded independent scalar joints")
 
-        self.full_model = pin.buildModelFromUrdf(str(urdf_path))
+        # Use scalar angles instead of Pinocchio's (cos, sin) coordinates, including
+        # for joints that will be locked during reduction. Keep the source URDF intact.
+        continuous_names: set[str] = set()
+        for joint in xml_joints:
+            if joint.get("type") != "continuous":
+                continue
+            continuous_names.add(joint.get("name", ""))
+            joint.set("type", "revolute")
+            limit = joint.find("limit")
+            if limit is None:
+                limit = ET.SubElement(joint, "limit")
+            limit.attrib.update(lower="-1e12", upper="1e12")
+            limit.attrib.setdefault("effort", "0")
+            limit.attrib.setdefault("velocity", "0")
+
+        if continuous_names:
+            self.full_model = pin.buildModelFromXML(ET.tostring(root, encoding="unicode"))
+        else:
+            self.full_model = pin.buildModelFromUrdf(str(urdf_path))
         self._full_base_id = self._resolve_frame_id(self.full_model, config.base_frame)
         base_parent_joint = int(self.full_model.frames[self._full_base_id].parentJoint)
 
@@ -141,6 +160,15 @@ class RobotKinematics:
         self.active_joint_names: tuple[str, ...] = tuple(
             sorted(self.joint_ids.keys(), key=lambda n: self.joint_q_indices[n])
         )
+        self.continuous_joint_names: tuple[str, ...] = tuple(
+            name for name in self.active_joint_names if name in continuous_names
+        )
+        self.continuous_mask = np.zeros(self.nq, dtype=bool)
+        self.revolute_mask = np.zeros(self.nq, dtype=bool)
+        for name, jid in self.joint_ids.items():
+            joint = self.model.joints[jid]
+            self.continuous_mask[joint.idx_q] = name in continuous_names
+            self.revolute_mask[joint.idx_q] = joint.shortname().startswith("JointModelR")
 
         # Resolve base frame on reduced model.
         self.base_frame_id = self._resolve_frame_id(self.model, config.base_frame)
@@ -430,6 +458,8 @@ class RobotKinematics:
         hasher = hashlib.sha256()
         hasher.update(self.urdf_sha256.encode("utf-8"))
         hasher.update(f"|base={self.config.base_frame}".encode("utf-8"))
+        if self.continuous_joint_names:
+            hasher.update(f"|continuous={self.continuous_joint_names}".encode("utf-8"))
         for ee in self.config.end_effectors:
             hasher.update(
                 f"|ee={ee.name}:{ee.frame_name}:{ee.parent_joint}:{self.ee_joint_names[ee.name]}".encode("utf-8")
