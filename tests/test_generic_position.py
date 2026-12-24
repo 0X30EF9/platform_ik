@@ -44,13 +44,15 @@ class GenericPositionTests(unittest.TestCase):
     def test_lm_options(self):
         cfg = PositionIKConfig()
         self.assertEqual((cfg.damping_mode, cfg.trust_region_step, cfg.proximal_fallback),
-                         ("marquardt", 0.12, True))
+                         ("marquardt", "auto", True))
         for mode in ("fixed", "relative", "marquardt"):
             replace(cfg, damping_mode=mode, trust_region_step=None, proximal_fallback=False)
         for mode in ("adaptive", "", None):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "damping_mode"):
                 replace(cfg, damping_mode=mode)
-        for step in (0.0, -0.1, np.inf, -np.inf, np.nan, True, "0.1"):
+        for step in ("auto", None, 0.12, 0.75):
+            self.assertEqual(replace(cfg, trust_region_step=step).trust_region_step, step)
+        for step in (0.0, -0.1, np.inf, -np.inf, np.nan, True, False, "0.1", "", "fixed", "AUTO"):
             with self.subTest(step=step), self.assertRaisesRegex(ValueError, "trust_region_step"):
                 replace(cfg, trust_region_step=step)
         with self.assertRaisesRegex(ValueError, "proximal_fallback"):
@@ -308,6 +310,15 @@ class IndependentArmTests(unittest.TestCase):
         )
         self.targets = {"left": Pose.identity(), "right": Pose.from_rpy(0, 0, 0, x=0.35)}
 
+    def test_auto_trust_region_follows_step_cap(self):
+        cfg = replace(self.solver.ik_config, proximal_fallback=False)
+        solver = GeneralPositionIK(self.solver.robot_config, cfg)
+        target = {"left": Pose.from_rpy(0, 0, 0, y=0.9)}
+        for cap, expected in ((None, 0.5), (0.25, 0.12)):
+            with self.subTest(cap=cap):
+                result = solver.solve(target, max_step_rad=cap, max_iterations=1, max_restarts=0)
+                self.assertAlmostEqual(result.q[2], expected)
+
     def test_trial_step_override_and_proximal_task_cost(self):
         kin = self.solver.kinematics
         seed = kin.nominal_q.copy()
@@ -322,12 +333,16 @@ class IndependentArmTests(unittest.TestCase):
             )
 
         # Pulling the slide toward zero decreases the objective while raising task error.
-        self.assertAlmostEqual(attempt()[0][2], 0.45 - 0.12)
+        self.assertAlmostEqual(attempt(trust_region_step=0.12)[0][2], 0.45 - 0.12)
         self.assertAlmostEqual(attempt(trust_region_step=0.03)[0][2], 0.45 - 0.03)
         q, _, ok, pe, _, cost = attempt(trust_region_step=None)
         self.assertFalse(ok)
         self.assertAlmostEqual(q[2], 0.25, places=3)
         self.assertAlmostEqual(cost, self.solver.ik_config.pos_weight * pe["left"] ** 2)
+
+        seed[2] = 0.95
+        self.assertAlmostEqual(attempt()[0][2], 0.95 - 0.5)
+        self.assertAlmostEqual(attempt(trust_region_step="auto")[0][2], 0.95 - 0.5)
 
     def test_step_cap_is_strict_at_both_walls(self):
         rng = np.random.default_rng(17)
@@ -402,9 +417,43 @@ class IndependentArmTests(unittest.TestCase):
                 result = solver.solve(
                     target, q_init=seed, max_restarts=0, diversity=not seed, timeout_s=2.0
                 )
-                self.assertFalse(result.success)
+                self.assertTrue(result.success, result.message)
                 self.assertIn("timeout", result.message)
                 self.assertEqual(elapsed, 2.0)
+                self.assertLess(result.max_position_error, cfg.pos_tolerance)
+                self.assertLess(result.max_orientation_error, cfg.ori_tolerance)
+
+    def test_timeout_during_restart_preserves_low_margin_solution(self):
+        solver = GeneralPositionIK(self.solver.robot_config, PositionIKConfig(ori_weight=0))
+        seed = {"left_0_slide": 0.95}
+        target = {"left": Pose.from_rpy(0, 0, 0, x=0.95)}
+        # Attempt zero is exact but near a limit. The nominal restart consumes the budget.
+        with (
+            patch.object(solver, "_run_lm_attempt", wraps=solver._run_lm_attempt) as attempts,
+            patch("ik.position_ik.time.perf_counter", side_effect=lambda: float(attempts.call_count)),
+        ):
+            result = solver.solve(target, q_init=seed, timeout_s=2.0)
+        self.assertEqual(attempts.call_count, 2)
+        self.assertTrue(result.success, result.message)
+        self.assertEqual(result.message, "converged (timeout before optional refinement)")
+        self.assertEqual(result.q[0], 0.95)
+        self.assertLess(result.max_position_error, solver.ik_config.pos_tolerance)
+        np.testing.assert_array_equal(result.candidates[0].q, result.q)
+
+    def test_timeout_cannot_skip_a_group_or_validator(self):
+        for targets, validator in (
+            (self.targets, None),
+            ({"left": Pose.identity()}, lambda _: self.fail("validator started after timeout")),
+        ):
+            with (
+                self.subTest(groups=len(targets)),
+                patch.object(self.solver, "_run_lm_attempt", wraps=self.solver._run_lm_attempt) as attempts,
+                patch("ik.position_ik.time.perf_counter", side_effect=lambda: float(attempts.call_count)),
+            ):
+                result = self.solver.solve(targets, validator=validator, timeout_s=1.0)
+                self.assertFalse(result.success)
+                self.assertIn("timeout", result.message)
+                self.assertFalse(result.candidates)
 
     def test_validator_backtracks_and_checks_merged_candidates(self):
         # Once the right TCP moves, constrain the left pair's internal posture.

@@ -32,6 +32,16 @@ def _expired(deadline: float | None) -> bool:
     return deadline is not None and time.perf_counter() >= deadline
 
 
+def _convergence_message(timed_out: bool) -> str:
+    return "converged (timeout before optional refinement)" if timed_out else "converged"
+
+
+def _resolve_trust_region_step(step: float | str | None, step_cap: float | None) -> float | None:
+    if step == "auto":
+        return 0.12 if step_cap is not None else 0.5
+    return None if step is None else float(step)
+
+
 def _candidate_indices(sizes: Sequence[int], *, combinations: bool) -> Iterator[tuple[int, ...]]:
     """Keep primary and single-group variations first, then try simultaneous changes."""
     primary = (0,) * len(sizes)
@@ -154,6 +164,7 @@ class GeneralPositionIK:
         ``max_restarts=0``. Set ``proximal_fallback=False`` to skip these stages.
 
         ``timeout_s`` is a cooperative budget across groups, restarts and validation.
+        A complete, valid solution survives a timeout during optional refinement.
         An in-flight validator or native solver call cannot be interrupted.
         Set ``rng_seed=None`` for fresh random restart seeds.
 
@@ -249,7 +260,7 @@ class GeneralPositionIK:
                     messages.append(f"{'+'.join(group_targets)}: {g_msg}")
                 group_candidates.append(g_cands)
 
-            if messages or _expired(deadline):
+            if messages or len(group_candidates) != len(active_groups):
                 break
 
             # Cover the entire two-group grid (at most 16 x 16), with the same
@@ -257,7 +268,9 @@ class GeneralPositionIK:
             sizes = [len(cands) for cands in group_candidates]
             choices = _candidate_indices(sizes, combinations=validator is not None)
             for indices in islice(choices, 256):
-                if _expired(deadline):
+                # At expiry only the already merged primary can be returned, and
+                # only if no validator still needs to approve it.
+                if _expired(deadline) and (validator is not None or any(indices)):
                     break
                 q_test = q_sol
                 pe, oe = pos_errors, ori_errors
@@ -270,10 +283,11 @@ class GeneralPositionIK:
                             q_test[idx] = cq[idx]
                             pe.update(cpe)
                             oe.update(coe)
-                if validator is not None and not validator(q_test.copy()):
-                    continue
-                if _expired(deadline):
-                    break
+                if validator is not None:
+                    if not validator(q_test.copy()):
+                        continue
+                    if _expired(deadline):
+                        break
                 final_candidates.append(_make_candidate(q_test, pe, oe, active_arr))
                 if len(final_candidates) >= max_cands or (validator is not None and not diversity):
                     break
@@ -304,7 +318,7 @@ class GeneralPositionIK:
             orientation_errors=ori_errors,
             iterations=total_iters,
             solve_time_s=elapsed,
-            message="converged" if all_converged else "; ".join(messages),
+            message=_convergence_message(_expired(deadline)) if all_converged else "; ".join(messages),
             min_limit_margin=min_margin,
             candidates=tuple(final_candidates),
         )
@@ -637,14 +651,16 @@ class GeneralPositionIK:
         ori_tol: float,
         deadline: float | None = None,
         damping_mode: str | None = None,
-        trust_region_step: float | None | EllipsisType = ...,
+        trust_region_step: float | str | None | EllipsisType = ...,
         proximal_weight: float = 0.0,
         damping_init: float | None = None,
     ) -> tuple[np.ndarray, int, bool, dict[str, float], dict[str, float], float]:
         """Minimize the regularized objective, returning only the task cost for ranking."""
         cfg = self.ik_config
         mode = cfg.damping_mode if damping_mode is None else damping_mode
-        step_limit = cfg.trust_region_step if trust_region_step is ... else trust_region_step
+        step_limit = _resolve_trust_region_step(
+            cfg.trust_region_step if trust_region_step is ... else trust_region_step, step_cap=None
+        )
         data = self.kinematics.get_data()
         q = q_seed.copy()
         q_nom_sub = self.kinematics.nominal_q[q_indices]
@@ -851,6 +867,7 @@ class GeneralPositionIK:
         q_indices, v_indices = self._group_joint_indices(tuple(group_targets.keys()))
 
         cfg = self.ik_config
+        resolved_trust = _resolve_trust_region_step(cfg.trust_region_step, step_cap)
         fallback = step_cap is not None and cfg.proximal_fallback and not diversity
         if step_cap is not None:
             q_base = np.clip(q_base, low, high)
@@ -892,7 +909,7 @@ class GeneralPositionIK:
             iterations: int,
             *,
             mode: str = cfg.damping_mode,
-            step: float | None = cfg.trust_region_step,
+            step: float | None = resolved_trust,
             weight: float = 0.0,
             init: float | None = None,
         ) -> tuple[np.ndarray, bool]:
@@ -928,7 +945,7 @@ class GeneralPositionIK:
             # Interior restarts use a weaker pull so they can explore other branches.
             task_scale = max(cfg.pos_weight, cfg.ori_weight, 1.0)
             iterations = min(max_iter, 60)
-            limit = cfg.trust_region_step if cfg.trust_region_step is not None else math.inf
+            limit = resolved_trust if resolved_trust is not None else math.inf
             pulled, ok = attempt(
                 seed, iterations, mode="relative", step=min(limit, 0.06),
                 weight=(1e-6 if i == 0 else 1e-7) * task_scale,
@@ -963,7 +980,8 @@ class GeneralPositionIK:
                     )
                 )
 
-        if _expired(deadline):
+        timed_out = _expired(deadline)
+        if timed_out and not converged_raw:
             return best_q, total_iters, False, best_pos, best_ori, "timeout", []
 
         if converged_raw:
@@ -996,7 +1014,7 @@ class GeneralPositionIK:
                 True,
                 best_cand[1],
                 best_cand[2],
-                "converged",
+                _convergence_message(timed_out),
                 unique,
             )
 
