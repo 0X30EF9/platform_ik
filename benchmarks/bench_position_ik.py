@@ -96,6 +96,10 @@ def optional_float(value: str) -> float | None:
     return None if value.lower() == "none" else float(value)
 
 
+def trust_region_step(value: str) -> float | str | None:
+    return value if value == "auto" else optional_float(value)
+
+
 def main() -> None:
     defaults = PositionIKConfig()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -105,8 +109,8 @@ def main() -> None:
     parser.add_argument("--count", type=int, help="default 64 fixture cases or the entire NPZ")
     parser.add_argument("--damping-mode", choices=("fixed", "relative", "marquardt"),
                         help="run only the selected mode (default compares legacy and new settings)")
-    parser.add_argument("--trust-region-step", type=optional_float, default=defaults.trust_region_step,
-                        help="float or none")
+    parser.add_argument("--trust-region-step", type=trust_region_step, default=defaults.trust_region_step,
+                        help="auto, float or none")
     parser.add_argument("--proximal-fallback", action=argparse.BooleanOptionalAction,
                         default=defaults.proximal_fallback)
     parser.add_argument("--max-step-rad", type=optional_float, default=0.25, help="float or none")
