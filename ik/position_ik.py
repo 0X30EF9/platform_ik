@@ -404,19 +404,40 @@ class GeneralPositionIK:
         *,
         compute_jacobians: bool,
         v_indices: np.ndarray,
+        need_residual: bool = True,
     ) -> tuple[np.ndarray, np.ndarray | None, dict[str, float], dict[str, float], float]:
         cfg = self.ik_config
-        w_p_sqrt = float(np.sqrt(cfg.pos_weight))
-        w_r_sqrt = float(np.sqrt(cfg.ori_weight))
+        kin = self.kinematics
+        w_p = cfg.pos_weight
+        w_r = cfg.ori_weight
+        w_p_sqrt = math.sqrt(w_p)
+        w_r_sqrt = math.sqrt(w_r)
+        build_residual = compute_jacobians or need_residual
 
         if compute_jacobians:
-            pin.computeJointJacobians(self.kinematics.model, data, q)
-            pin.updateFramePlacements(self.kinematics.model, data)
+            pin.computeJointJacobians(kin.model, data, q)
+            pin.updateFramePlacements(kin.model, data)
         else:
-            pin.framesForwardKinematics(self.kinematics.model, data, q)
+            pin.framesForwardKinematics(kin.model, data, q)
 
-        base_pose = data.oMf[self.kinematics.base_frame_id]
-        base_inv = base_pose.inverse()
+        base_id = kin.base_frame_id
+        base_inv = None if base_id == 0 else data.oMf[base_id].inverse()
+
+        if len(group_targets) == 1 and not compute_jacobians and not build_residual:
+            (name, target), = group_targets.items()
+            ee_pose = data.oMf[kin.ee_frame_ids[name]]
+            cur = ee_pose if base_inv is None else base_inv * ee_pose
+            e_p = target.position - cur.translation
+            e_r = pin.log3(target.rotation @ cur.rotation.T)
+            p2 = float(e_p[0] * e_p[0] + e_p[1] * e_p[1] + e_p[2] * e_p[2])
+            r2 = float(e_r[0] * e_r[0] + e_r[1] * e_r[1] + e_r[2] * e_r[2])
+            return (
+                np.empty(0, dtype=float),
+                None,
+                {name: math.sqrt(p2)},
+                {name: math.sqrt(r2)},
+                w_p * p2 + w_r * r2,
+            )
 
         residuals: list[np.ndarray] = []
         jac_blocks: list[np.ndarray] = []
@@ -425,38 +446,45 @@ class GeneralPositionIK:
         task_cost = 0.0
 
         for name, target in group_targets.items():
-            ee_id = self.kinematics.ee_frame_ids[name]
-            cur = base_inv * data.oMf[ee_id]
+            ee_id = kin.ee_frame_ids[name]
+            ee_pose = data.oMf[ee_id]
+            cur = ee_pose if base_inv is None else base_inv * ee_pose
             e_p = target.position - cur.translation
             # Geodesic rotation vector in base_frame: R_target = exp([e_r]_x) @ R_cur
             r_err = target.rotation @ cur.rotation.T
             e_r = pin.log3(r_err)
 
-            p_norm = float(np.linalg.norm(e_p))
-            r_norm = float(np.linalg.norm(e_r))
-            pos_errs[name] = p_norm
-            ori_errs[name] = r_norm
-            task_cost += cfg.pos_weight * (p_norm * p_norm) + cfg.ori_weight * (r_norm * r_norm)
+            p2 = float(e_p[0] * e_p[0] + e_p[1] * e_p[1] + e_p[2] * e_p[2])
+            r2 = float(e_r[0] * e_r[0] + e_r[1] * e_r[1] + e_r[2] * e_r[2])
+            pos_errs[name] = math.sqrt(p2)
+            ori_errs[name] = math.sqrt(r2)
+            task_cost += w_p * p2 + w_r * r2
 
-            if cfg.pos_weight > 0.0:
-                residuals.append(w_p_sqrt * e_p)
-            if cfg.ori_weight > 0.0:
-                residuals.append(w_r_sqrt * e_r)
+            if build_residual:
+                if w_p > 0.0:
+                    residuals.append(w_p_sqrt * e_p)
+                if w_r > 0.0:
+                    residuals.append(w_r_sqrt * e_r)
 
             if compute_jacobians:
-                kin = self.kinematics
                 jac = kin._relative_jacobian(
-                    kin.model, data, kin.base_frame_id, ee_id, v_indices,
+                    kin.model, data, base_id, ee_id, v_indices,
                     base_is_moving=kin._base_is_moving,
                 )
-                if cfg.pos_weight > 0.0:
+                if w_p > 0.0:
                     jac_blocks.append(w_p_sqrt * jac[:3])
-                if cfg.ori_weight > 0.0:
+                if w_r > 0.0:
                     # R_err changes by a right perturbation -omega_base. J = -de/dq.
                     jac_blocks.append(w_r_sqrt * (pin.Jlog3(r_err) @ jac[3:]))
 
-        r_vec = np.concatenate(residuals)
-        j_mat = np.vstack(jac_blocks) if compute_jacobians else None
+        if not build_residual:
+            return np.empty(0, dtype=float), None, pos_errs, ori_errs, task_cost
+        r_vec = residuals[0] if len(residuals) == 1 else np.concatenate(residuals)
+        j_mat = (
+            (jac_blocks[0] if len(jac_blocks) == 1 else np.vstack(jac_blocks))
+            if compute_jacobians
+            else None
+        )
         return r_vec, j_mat, pos_errs, ori_errs, task_cost
 
     @staticmethod
@@ -704,6 +732,8 @@ class GeneralPositionIK:
         step_cap: float | None = None,
         proximal_weight: float = 0.0,
         damping_init: float | None = None,
+        stagnation_window: int | None = None,
+        stagnation_ratio: float = 0.95,
     ) -> tuple[np.ndarray, int, bool, dict[str, float], dict[str, float], float]:
         """Minimize the regularized objective, returning only the task cost for ranking."""
         cfg = self.ik_config
@@ -737,10 +767,12 @@ class GeneralPositionIK:
             return q, 0, initial_ok, pos_errs, ori_errs, task_cost
 
         eye_n = np.eye(n, dtype=float)
+        damping = eye_n if mode == "fixed" else np.zeros((n, n), dtype=float)
         use_nullspace = proximal_weight == 0.0 and n > j_mat.shape[0] and (
             cfg.posture_weight > 0.0 or cfg.smooth_weight > 0.0 or cfg.limit_repulsion_weight > 0.0
         )
         null_scales = (1.0, 0.0) if mode == "fixed" else (1.0, 0.5, 0.0)
+        win_cost = task_cost
         iters = 0
         for iters in range(1, max_iter + 1):
             if _expired(deadline):
@@ -749,21 +781,20 @@ class GeneralPositionIK:
             jt_j = j_mat.T @ j_mat
             jt_r = j_mat.T @ r_vec
             # The pull toward the anchor must not affect the damping scale.
-            damping = eye_n
             if mode != "fixed":
-                diag_task = np.diag(jt_j)
-                max_diag = max(1.0, float(np.max(diag_task)))
+                diag_task = jt_j.diagonal()
+                max_diag = max(1.0, float(diag_task.max()))
                 if mode == "relative":
-                    damping = max_diag * eye_n
+                    damping.flat[:: n + 1] = max_diag
                 else:
-                    damping = np.diag(np.maximum(diag_task, 1e-6 * max_diag))
+                    damping.flat[:: n + 1] = np.maximum(diag_task, 1e-6 * max_diag)
 
             cost = task_cost
             sec_grad = None
             if proximal_weight > 0.0:
                 anchor_delta = q_anc_sub - q_sub
                 cost += proximal_weight * float(anchor_delta @ anchor_delta)
-                jt_j += proximal_weight * eye_n
+                jt_j.flat[:: n + 1] += proximal_weight
                 jt_r += proximal_weight * anchor_delta
             elif use_nullspace:
                 sec_grad = (
@@ -775,8 +806,18 @@ class GeneralPositionIK:
             accepted = False
             while lam <= cfg.damping_max and not _expired(deadline):
                 h_mat = jt_j + lam * damping
+                null_step = None
+                ns_full = None
                 try:
-                    dq_task = np.linalg.solve(h_mat, jt_r)
+                    if sec_grad is not None:
+                        rhs = np.empty((n, 2), dtype=float)
+                        rhs[:, 0] = jt_r
+                        rhs[:, 1] = jt_j @ sec_grad
+                        sol = np.linalg.solve(h_mat, rhs)
+                        dq_task = sol[:, 0]
+                        ns_full = sec_grad - sol[:, 1]
+                    else:
+                        dq_task = np.linalg.solve(h_mat, jt_r)
                 except np.linalg.LinAlgError:
                     lam *= 10.0
                     continue
@@ -785,37 +826,34 @@ class GeneralPositionIK:
                 blocked = ((q_sub <= low_sub + 1e-9) & (dq_task < 0.0)) | (
                     (q_sub >= high_sub - 1e-9) & (dq_task > 0.0)
                 )
-                free: np.ndarray | slice = slice(None)
-                h_free, jt_j_free = h_mat, jt_j
                 if np.any(blocked):
                     if np.all(blocked):
                         break
                     free = ~blocked
-                    subspace = np.ix_(free, free)
-                    h_free, jt_j_free = h_mat[subspace], jt_j[subspace]
+                    h_free = h_mat[free][:, free]
+                    jt_j_free = jt_j[free][:, free]
+                    jr_free = jt_r[free]
                     try:
-                        dq_free = np.linalg.solve(h_free, jt_r[free])
+                        dq_free = np.linalg.solve(h_free, jr_free)
                         if mode != "fixed" and proximal_weight == 0.0:
                             # Refine the free step once to reduce damping bias at a pinned joint.
-                            dq_free += np.linalg.solve(h_free, jt_r[free] - jt_j_free @ dq_free)
+                            dq_free += np.linalg.solve(h_free, jr_free - jt_j_free @ dq_free)
                         dq_task = np.zeros(n, dtype=float)
                         dq_task[free] = dq_free
+                        if sec_grad is not None:
+                            sec_free = sec_grad[free]
+                            null_step = np.zeros(n, dtype=float)
+                            null_step[free] = sec_free - np.linalg.solve(h_free, jt_j_free @ sec_free)
                     except np.linalg.LinAlgError:
                         lam *= 10.0
                         continue
+                else:
+                    null_step = ns_full
 
-                null_step = None
-                if sec_grad is not None:
-                    try:
-                        null_step = np.zeros_like(dq_task)
-                        null_step[free] = sec_grad[free] - np.linalg.solve(
-                            h_free, jt_j_free @ sec_grad[free]
-                        )
-                        step_norm = float(np.linalg.norm(null_step))
-                        if step_norm > 0.2:
-                            null_step *= 0.2 / step_norm
-                    except np.linalg.LinAlgError:
-                        null_step = None
+                if null_step is not None:
+                    step_norm = math.sqrt(float(null_step @ null_step))
+                    if step_norm > 0.2:
+                        null_step *= 0.2 / step_norm
 
                 # Backtrack the secondary motion before abandoning it for a task-only trial.
                 scales = null_scales if null_step is not None else (0.0,)
@@ -831,12 +869,17 @@ class GeneralPositionIK:
                         dq = dq * (delta / dn)
                     trial_sub = np.clip(q_sub + dq, low_sub, high_sub)
                     dq_eff = trial_sub - q_sub
-                    if not alpha and np.linalg.norm(dq_eff) < 1e-12:
+                    if not alpha and float(dq_eff @ dq_eff) < 1e-24:
                         return q, iters, False, pos_errs, ori_errs, task_cost
                     q_trial = q.copy()
                     q_trial[q_indices] = trial_sub
                     _, _, pe_t, oe_t, task_t = self._eval_group_errors(
-                        q_trial, group_targets, data, compute_jacobians=False, v_indices=v_indices
+                        q_trial,
+                        group_targets,
+                        data,
+                        compute_jacobians=False,
+                        v_indices=v_indices,
+                        need_residual=False,
                     )
                     cost_t = task_t
                     if proximal_weight > 0.0:
@@ -897,6 +940,19 @@ class GeneralPositionIK:
                         for k in group_targets
                     )
                 return q, iters, True, pos_errs, ori_errs, task_cost
+
+            if (
+                stagnation_window is not None
+                and proximal_weight == 0.0
+                and iters % stagnation_window == 0
+            ):
+                far_from_tol = (
+                    (cfg.pos_weight > 0.0 and max(pos_errs.values()) > 5.0 * pos_tol)
+                    or (cfg.ori_weight > 0.0 and max(ori_errs.values()) > 5.0 * ori_tol)
+                )
+                if far_from_tol and task_cost > stagnation_ratio * win_cost:
+                    break
+                win_cost = task_cost
 
             if iters == max_iter:
                 break
@@ -1013,6 +1069,7 @@ class GeneralPositionIK:
             step: float | str | None = cfg.trust_region_step,
             weight: float = 0.0,
             init: float | None = None,
+            stagnation_window: int | None = None,
         ) -> tuple[np.ndarray, bool]:
             nonlocal total_iters
             q_cand, iters, ok, pe, oe, cost = self._run_lm_attempt(
@@ -1020,15 +1077,23 @@ class GeneralPositionIK:
                 max_iter=iterations, pos_tol=pos_tol, ori_tol=ori_tol, deadline=deadline,
                 damping_mode=mode, trust_region_step=step, step_cap=step_cap,
                 proximal_weight=weight, damping_init=init,
+                stagnation_window=stagnation_window,
             )
             total_iters += iters
             return record_candidate(q_cand, ok, pe, oe, cost)
 
+        use_stagnation = step_cap is None and not diversity and max_restarts > 0
         for i, seed in enumerate(restart_seeds()):
             if _expired(deadline):
                 break
             if not fallback or i == 0:
-                _, ok = attempt(seed, min(max_iter, 45) if fallback else max_iter)
+                if fallback:
+                    att_iters, stag_win = min(max_iter, 45), None
+                elif use_stagnation and i < max_restarts:
+                    att_iters, stag_win = min(max_iter, 40), 8
+                else:
+                    att_iters, stag_win = max_iter, None
+                _, ok = attempt(seed, att_iters, stagnation_window=stag_win)
                 if _expired(deadline) or not q_indices.size:
                     break
                 if ok and not diversity:
