@@ -656,3 +656,81 @@ class IndependentArmTests(unittest.TestCase):
         with patch("ik.position_ik.np.random.default_rng", return_value=np.random.default_rng(1)) as make_rng:
             samples(rng_seed=None)
             make_rng.assert_called_once_with(None)
+
+    def test_eval_group_errors_optional_residual(self):
+        kin = self.solver.kinematics
+        q = kin.nominal_q.copy()
+        q[0] = 0.3
+        q[1] = -0.2
+        full = self.solver._eval_group_errors(
+            q, {"left": self.targets["left"]}, kin.get_data(),
+            compute_jacobians=False, v_indices=kin.ee_v_indices["left"],
+        )
+        compact = self.solver._eval_group_errors(
+            q, {"left": self.targets["left"]}, kin.get_data(),
+            compute_jacobians=False, v_indices=kin.ee_v_indices["left"], need_residual=False,
+        )
+        self.assertGreater(full[0].size, 0)
+        self.assertEqual(compact[0].size, 0)
+        self.assertIsNone(compact[1])
+        self.assertEqual(compact[2], full[2])
+        self.assertEqual(compact[3], full[3])
+        self.assertAlmostEqual(compact[4], full[4], places=15)
+
+    def test_multistart_stagnation_bailout_scoped_to_nonfinal_uncapped_attempts(self):
+        kin = self.solver.kinematics
+        # Unreachable target beyond the joint box causes a flat stall unless bailed out.
+        target = {"left": Pose.from_rpy(0, 0, 0, x=5.0)}
+        calls = []
+        orig_attempt = self.solver._run_lm_attempt
+
+        def record_attempt(*args, **kwargs):
+            calls.append((kwargs["max_iter"], kwargs["stagnation_window"]))
+            return orig_attempt(*args, **kwargs)
+
+        with patch.object(self.solver, "_run_lm_attempt", side_effect=record_attempt):
+            self.solver.solve(target, max_iterations=100, max_restarts=2)
+        self.assertEqual(calls, [(40, 8), (40, 8), (100, None)])
+
+        calls.clear()
+        with patch.object(self.solver, "_run_lm_attempt", side_effect=record_attempt):
+            self.solver.solve(target, max_iterations=20, max_restarts=1)
+        self.assertEqual(calls, [(20, 8), (20, None)])
+
+        calls.clear()
+        with patch.object(self.solver, "_run_lm_attempt", side_effect=record_attempt):
+            self.solver.solve(target, max_iterations=100, max_restarts=0)
+        self.assertEqual(calls, [(100, None)])
+
+        calls.clear()
+        with patch.object(self.solver, "_run_lm_attempt", side_effect=record_attempt):
+            self.solver.solve(target, max_iterations=100, max_restarts=2, max_step_rad=0.25)
+        self.assertTrue(all(win is None for _, win in calls))
+        self.assertTrue(calls)
+
+        # Verify stagnation actually exits early at the window boundary on a flat descent.
+        arm = GeneralPositionIK(RobotConfig.from_json(Path(__file__).parent / "fixtures" / "redundant_arm.json"))
+        flat = {"left": Pose.from_rpy(0, 0, 0, x=10.0)}
+        arm_kin = arm.kinematics
+        q_seed = arm_kin.nominal_q.copy()
+        orig_eval = arm._eval_group_errors
+        step_idx = [0]
+
+        def slow_eval(q_vec, *args, **kwargs):
+            r_v, j_m, pe, oe, tc = orig_eval(q_vec, *args, **kwargs)
+            if not kwargs.get("compute_jacobians"):
+                step_idx[0] += 1
+                # Force tiny strictly decreasing cost so every trial accepts with <5% drop.
+                tc = 100.0 - 1e-4 * step_idx[0]
+            else:
+                tc = 100.0 - 1e-4 * step_idx[0]
+            return r_v, j_m, pe, oe, tc
+
+        with patch.object(arm, "_eval_group_errors", side_effect=slow_eval):
+            _, iters, ok, _, _, _ = arm._run_lm_attempt(
+                flat, q_seed, q_seed, arm_kin.ee_q_indices["left"], arm_kin.ee_v_indices["left"],
+                arm_kin.lower_limits, arm_kin.upper_limits, max_iter=40,
+                pos_tol=1e-4, ori_tol=1e-4, stagnation_window=8,
+            )
+        self.assertFalse(ok)
+        self.assertEqual(iters, 8)
