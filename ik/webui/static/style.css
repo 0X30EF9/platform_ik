@@ -189,10 +189,30 @@ input[type="number"]:focus {
   font-size: 10px;
 }
 
+.btn-toggle {
+  min-width: 38px;
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.btn-toggle.active {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+
+.btn-toggle.active:hover {
+  background: #254c72;
+  border-color: #254c72;
+}
+
 /* Workspace grid */
 .workspace {
   display: grid;
-  grid-template-columns: 288px minmax(0, 1fr) 304px;
+  grid-template-columns: 312px minmax(0, 1fr) 304px;
   min-height: 0;
   height: 100%;
 }
@@ -251,6 +271,12 @@ input[type="number"]:focus {
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--ink-muted);
+}
+
+.sub-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 /* EE tabs */
@@ -418,6 +444,14 @@ input[type="number"]:focus {
   color: var(--ink);
 }
 
+.status-text.status-hit {
+  color: #a83838;
+}
+
+.status-text.status-off {
+  color: var(--ink-muted);
+}
+
 .kv-table {
   width: 100%;
   border-collapse: collapse;
@@ -431,19 +465,31 @@ input[type="number"]:focus {
 }
 
 .kv-table td.k {
-  width: 24%;
+  width: 22%;
   background: var(--bg-canvas);
   color: var(--ink-muted);
   font-size: 10px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .kv-table td.v {
-  width: 26%;
+  width: 28%;
   text-align: right;
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kv-table.kv-ee td.k {
+  width: 11%;
+}
+
+.kv-table.kv-ee td.v {
+  width: 39%;
+  overflow: visible;
+  text-overflow: clip;
   white-space: nowrap;
 }
 

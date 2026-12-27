@@ -79,6 +79,22 @@ class TestWebUIStaticDesignConstraints(unittest.TestCase):
         self.assertIn("100vh", css)
         self.assertIn("overflow: hidden", css)
         self.assertIn("tabular-nums", css)
+        # Current EE column width fix: ensure values like -399.07 mm / -145.90 deg never truncate
+        self.assertIn(".kv-table.kv-ee td.v", css)
+        self.assertIn("width: 39%", css)
+
+        html = self._read_static("index.html")
+        for elem_id in (
+            'id="collision-toggle"',
+            'id="obstacle-select"',
+            'id="plan-btn"',
+            'id="out-clearance"',
+            'id="out-detour"',
+            'id="out-dur"',
+            'id="out-pair"',
+            'class="kv-table kv-ee"',
+        ):
+            self.assertIn(elem_id, html, f"Missing expected control/readout: {elem_id}")
 
 
 class TestRpyRoundTrip(unittest.TestCase):
@@ -201,6 +217,13 @@ class TestWebUIServerAPI(unittest.TestCase):
                 set(loaded["ee_poses"].keys()),
                 {ee["name"] for ee in loaded["robot"]["end_effectors"]},
             )
+            self.assertTrue(loaded["collision_enabled"])
+            self.assertIn("collision", loaded)
+            self.assertIn("collision_geometry", loaded)
+            for key in ("in_collision", "min_clearance_mm", "worst_pair", "witness_a", "witness_b"):
+                self.assertIn(key, loaded["collision"])
+            for key in ("capsules", "spheres", "boxes"):
+                self.assertIn(key, loaded["collision_geometry"])
 
             # Perturb joint 0 slightly via /api/fk and then reset.
             q_mod = list(loaded["q"])
@@ -208,6 +231,8 @@ class TestWebUIServerAPI(unittest.TestCase):
             q_mod[0] = min(j0["upper"] - 1e-3, max(j0["lower"] + 1e-3, q_mod[0] + 0.05))
             fk = self._json("POST", "/api/fk", {"q": q_mod})
             self.assertAlmostEqual(fk["q"][0], q_mod[0], places=6)
+            self.assertIn("collision", fk)
+            self.assertIn("collision_geometry", fk)
             reset = self._json("POST", "/api/fk", {"reset": True})
             self.assertAlmostEqual(reset["q"][0], loaded["q"][0], places=6)
 
@@ -352,16 +377,40 @@ class TestWebUIServerAPI(unittest.TestCase):
         self.assertTrue(traj["success"])
         self.assertGreaterEqual(traj["num_points"], 2)
 
+        # Straight clear /api/trajectory must report detour_used=False
+        q_near = list(q_nom)
+        q_near[0] += 0.08
+        fk_near = self._json("POST", "/api/fk", {"q": q_near})
+        near_targets = {
+            ee: {"pos_mm": p["pos_mm"], "rpy_deg": p["rpy_deg"]}
+            for ee, p in fk_near["ee_poses"].items()
+        }
+        traj_clear = self._json(
+            "POST",
+            "/api/trajectory",
+            {
+                "waypoints": [near_targets],
+                "q_start": q_nom,
+                "dt": 0.02,
+                "collision_enabled": True,
+                "obstacle": "none",
+            },
+        )
+        self.assertTrue(traj_clear["success"], traj_clear.get("message"))
+        self.assertFalse(traj_clear["detour_used"])
+
     def test_custom_local_urdf_and_json_loading_and_errors(self) -> None:
         urdf_path = FIXTURES_DIR / "redundant_arm.urdf"
         json_path = FIXTURES_DIR / "redundant_arm.json"
         self.assertTrue(urdf_path.is_file())
         self.assertTrue(json_path.is_file())
 
-        res_u = self._json("POST", "/api/load", {"path": str(urdf_path)})
+        res_u = self._json("POST", "/api/load", {"path": str(urdf_path), "obstacle": "none", "collision_enabled": True})
         self.assertEqual(res_u["robot"]["source"], "file")
         self.assertGreater(res_u["robot"]["dof"], 0)
         self.assertGreater(len(res_u["skeleton"]["segments"]), 0)
+        self.assertIn("collision", res_u)
+        self.assertGreater(len(res_u["collision_geometry"]["capsules"]), 0)
 
         res_j = self._json("POST", "/api/load", {"path": str(json_path)})
         self.assertEqual(res_j["robot"]["source"], "file")
@@ -378,6 +427,14 @@ class TestWebUIServerAPI(unittest.TestCase):
         # Invalid q length -> 400
         err_q = self._json("POST", "/api/fk", {"q": [0.0]}, expected_status=400)
         self.assertIn("error", err_q)
+
+        # Invalid obstacle / collision_enabled / missing plan_motion targets -> 400
+        err_obs = self._json("POST", "/api/collision", {"obstacle": "pyramid"}, expected_status=400)
+        self.assertIn("error", err_obs)
+        err_col = self._json("POST", "/api/collision", {"collision_enabled": "maybe"}, expected_status=400)
+        self.assertIn("error", err_col)
+        err_pm = self._json("POST", "/api/plan_motion", {}, expected_status=400)
+        self.assertIn("error", err_pm)
 
         # Malformed field types (TypeError) -> 400
         err_dt = self._json("POST", "/api/solve", {"control_mode": "position", "dt": None}, expected_status=400)
@@ -397,6 +454,130 @@ class TestWebUIServerAPI(unittest.TestCase):
             self.assertEqual(resp.status, 400, f"Expected 400 for negative Content-Length, got {resp.status}: {raw!r}")
         finally:
             conn.close()
+
+    def test_collision_toggles_solve_and_plan_motion(self) -> None:
+        # 1. Humanoid waist 15-DoF: collision ON/OFF on /api/solve and /api/plan_motion
+        loaded_h = self._json(
+            "POST",
+            "/api/load",
+            {"robot": "humanoid_waist_15dof", "collision_enabled": True, "obstacle": "none"},
+        )
+        self.assertTrue(loaded_h["collision_enabled"])
+        self.assertFalse(loaded_h["collision"]["in_collision"])
+        self.assertGreater(len(loaded_h["collision_geometry"]["capsules"]), 0)
+        q_h0 = loaded_h["q"]
+
+        rnd_h = self._json("POST", "/api/random", {"seed": 42})
+        targets_h = {
+            ee: {"pos_mm": t["pos_mm"], "rpy_deg": t["rpy_deg"]}
+            for ee, t in rnd_h["targets"].items()
+        }
+
+        solve_on = self._json(
+            "POST",
+            "/api/solve",
+            {
+                "control_mode": "position",
+                "q": q_h0,
+                "targets": targets_h,
+                "collision_enabled": True,
+            },
+        )
+        self.assertTrue(solve_on["success"], solve_on.get("message"))
+        self.assertTrue(solve_on["collision_enabled"])
+        self.assertFalse(solve_on["collision"]["in_collision"])
+        self.assertIn("collision_geometry", solve_on)
+
+        solve_off = self._json(
+            "POST",
+            "/api/solve",
+            {
+                "control_mode": "position",
+                "q": q_h0,
+                "targets": targets_h,
+                "collision_enabled": False,
+            },
+        )
+        self.assertTrue(solve_off["success"], solve_off.get("message"))
+        self.assertFalse(solve_off["collision_enabled"])
+        self.assertIn("collision", solve_off)
+
+        plan_h = self._json(
+            "POST",
+            "/api/plan_motion",
+            {
+                "q": q_h0,
+                "targets": targets_h,
+                "collision_enabled": True,
+                "dt": 0.02,
+                "rng_seed": 42,
+            },
+        )
+        self.assertTrue(plan_h["success"], plan_h.get("message"))
+        self.assertEqual(plan_h["status"], "OK")
+        self.assertGreater(plan_h["duration_s"], 0.0)
+        self.assertGreaterEqual(plan_h["solve_ms"], 0.0)
+        self.assertIsInstance(plan_h["detour_used"], bool)
+        self.assertFalse(plan_h["in_collision"])
+        self.assertGreaterEqual(len(plan_h["points"]), 2)
+        self.assertIn("collision", plan_h["points"][0])
+        self.assertIn("collision_geometry", plan_h["points"][0])
+        self.assertIn("skeleton", plan_h["points"][0])
+        self.assertIn("min_clearance_mm", plan_h["points"][0])
+        self.assertLess(plan_h["pos_err_mm"], 1.0)
+
+        # 2. Cobot 6-DoF with obstacle presets (front_box & table) + /api/plan_motion
+        loaded_c = self._json(
+            "POST",
+            "/api/load",
+            {"robot": "cobot_6dof", "collision_enabled": True, "obstacle": "front_box"},
+        )
+        self.assertEqual(loaded_c["obstacle"], "front_box")
+        self.assertFalse(loaded_c["collision"]["in_collision"])
+        obs_boxes = [b for b in loaded_c["collision_geometry"]["boxes"] if b.get("is_obstacle")]
+        self.assertEqual(len(obs_boxes), 1)
+        q_c0 = loaded_c["q"]
+
+        rnd_c = self._json("POST", "/api/random", {"seed": 73})
+        targets_c = {
+            ee: {"pos_mm": t["pos_mm"], "rpy_deg": t["rpy_deg"]}
+            for ee, t in rnd_c["targets"].items()
+        }
+        plan_c = self._json(
+            "POST",
+            "/api/plan_motion",
+            {
+                "q": q_c0,
+                "targets": targets_c,
+                "collision_enabled": True,
+                "obstacle": "front_box",
+                "dt": 0.02,
+                "rng_seed": 73,
+            },
+        )
+        self.assertTrue(plan_c["success"], plan_c.get("message"))
+        self.assertEqual(plan_c["obstacle"], "front_box")
+        self.assertFalse(plan_c["in_collision"])
+        self.assertGreater(plan_c["duration_s"], 0.0)
+        self.assertGreaterEqual(len(plan_c["points"]), 2)
+        self.assertEqual(
+            len([b for b in plan_c["collision_geometry"]["boxes"] if b.get("is_obstacle")]),
+            1,
+        )
+
+        # Switch to table obstacle and back to none via /api/collision
+        tab = self._json("POST", "/api/collision", {"obstacle": "table", "collision_enabled": True})
+        self.assertEqual(tab["obstacle"], "table")
+        self.assertEqual(
+            len([b for b in tab["collision_geometry"]["boxes"] if b.get("is_obstacle")]),
+            1,
+        )
+        cleared = self._json("POST", "/api/collision", {"obstacle": "none", "collision_enabled": True})
+        self.assertEqual(cleared["obstacle"], "none")
+        self.assertEqual(
+            len([b for b in cleared["collision_geometry"]["boxes"] if b.get("is_obstacle")]),
+            0,
+        )
 
 
 if __name__ == "__main__":

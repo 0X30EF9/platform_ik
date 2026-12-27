@@ -46,6 +46,22 @@
         </select>
       </label>
 
+      <div class="bar-sep"></div>
+
+      <label class="field-inline">
+        <span class="lbl">Collision</span>
+        <button id="collision-toggle" class="btn btn-toggle active" type="button" data-enabled="true">ON</button>
+      </label>
+
+      <label class="field-inline">
+        <span class="lbl">Obstacle</span>
+        <select id="obstacle-select">
+          <option value="none">none</option>
+          <option value="front_box">box</option>
+          <option value="table">table</option>
+        </select>
+      </label>
+
       <div class="bar-spacer"></div>
 
       <div class="meta-strip">
@@ -110,9 +126,16 @@
 
           <div class="action-row">
             <button id="solve-btn" class="btn btn-primary" type="button">Solve</button>
+            <button id="plan-btn" class="btn" type="button">Plan</button>
             <button id="run-btn" class="btn hidden" type="button">Run</button>
             <button id="random-btn" class="btn" type="button">Random</button>
             <button id="reset-btn" class="btn" type="button">Reset</button>
+          </div>
+
+          <div class="playback-bar">
+            <button id="traj-play-btn" class="btn btn-xs" type="button" disabled>Play</button>
+            <input id="traj-scrubber" type="range" min="0" max="0" step="1" value="0" disabled>
+            <span id="traj-time" class="num">0.00 / 0.00 s</span>
           </div>
         </section>
 
@@ -137,12 +160,6 @@
           </div>
 
           <div id="wp-list" class="wp-list"></div>
-
-          <div class="playback-bar">
-            <button id="traj-play-btn" class="btn btn-xs" type="button">Play</button>
-            <input id="traj-scrubber" type="range" min="0" max="0" step="1" value="0" disabled>
-            <span id="traj-time" class="num">0.00 / 0.00 s</span>
-          </div>
         </section>
 
         <section class="sec sec-readout">
@@ -158,8 +175,20 @@
             </tbody>
           </table>
 
-          <div class="sub-head">Current EE</div>
+          <div class="sub-head sub-head-row">
+            <span>Collision</span>
+            <span id="out-col-status" class="status-text">-</span>
+          </div>
           <table class="kv-table">
+            <tbody>
+              <tr><td class="k">Clearance</td><td id="out-clearance" class="v num">-</td><td class="k">Detour</td><td id="out-detour" class="v num">-</td></tr>
+              <tr><td class="k">Dur</td><td id="out-dur" class="v num">-</td><td class="k">Obstacle</td><td id="out-obstacle" class="v num">-</td></tr>
+              <tr><td class="k">Pair</td><td id="out-pair" class="v num" colspan="3">-</td></tr>
+            </tbody>
+          </table>
+
+          <div class="sub-head">Current EE</div>
+          <table class="kv-table kv-ee">
             <tbody>
               <tr><td class="k">X</td><td id="cur-x" class="v num">-</td><td class="k">Rx</td><td id="cur-rx" class="v num">-</td></tr>
               <tr><td class="k">Y</td><td id="cur-y" class="v num">-</td><td class="k">Ry</td><td id="cur-ry" class="v num">-</td></tr>

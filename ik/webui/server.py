@@ -20,9 +20,11 @@ from urllib.parse import urlparse
 import numpy as np
 import pinocchio as pin
 
+from ..collision import Box, CollisionBody, CollisionModel
 from ..config import PositionIKConfig, RobotConfig, TASK_MODES, VelocityIKConfig, validate_task_mode
 from ..control import ControlMode, RobotControlSpec, UniversalIKController
 from ..kinematics import RobotKinematics
+from ..motion import NaturalMotionConfig, NaturalMotionPlanner
 from ..profiles import RobotProfile, infer_profile_from_urdf
 from ..types import Pose, Twist
 
@@ -30,6 +32,7 @@ from ..types import Pose, Twist
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BENCH_PATH = _REPO_ROOT / "benchmarks" / "multi_robot_bench.py"
+_OBSTACLE_PRESETS: tuple[str, ...] = ("none", "front_box", "table")
 
 _MIME_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -175,6 +178,54 @@ def _parse_single_twist(raw: Any, *, name: str = "twist") -> Twist:
     )
 
 
+def _finite_or_none(val: Any) -> float | None:
+    if val is None:
+        return None
+    f = float(val)
+    return f if math.isfinite(f) else None
+
+
+def _normalize_obstacle_preset(raw: Any) -> str:
+    if raw is None:
+        return "none"
+    val = str(raw).strip().lower()
+    if val in ("", "none", "off"):
+        return "none"
+    if val in ("front_box", "box"):
+        return "front_box"
+    if val == "table":
+        return "table"
+    raise ValueError(f"Unsupported obstacle preset {raw!r}. Expected one of: {list(_OBSTACLE_PRESETS)}")
+
+
+def _parse_bool_flag(raw: Any, *, name: str) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in ("true", "1", "on", "yes"):
+            return True
+        if low in ("false", "0", "off", "no"):
+            return False
+    raise ValueError(f"{name} must be a boolean")
+
+
+def _sanitize_wireframe_geometry(raw: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(raw)
+    out["min_clearance_m"] = _finite_or_none(out.get("min_clearance_m"))
+    out["min_clearance_mm"] = _finite_or_none(out.get("min_clearance_mm"))
+    out["margin_m"] = _finite_or_none(out.get("margin_m"))
+    cp = out.get("closest_pair")
+    if isinstance(cp, Mapping):
+        cp_clean = dict(cp)
+        cp_clean["distance_m"] = _finite_or_none(cp_clean.get("distance_m"))
+        cp_clean["distance_mm"] = _finite_or_none(cp_clean.get("distance_mm"))
+        out["closest_pair"] = cp_clean
+    return out
+
+
 class WebUISession:
     """Thread-safe stateful session managing the active robot and IK controller."""
 
@@ -194,6 +245,10 @@ class WebUISession:
         self.source_path: str = ""
         self.profile: RobotProfile
         self.controller: UniversalIKController
+        self.collision_model: CollisionModel
+        self.motion_planner: NaturalMotionPlanner
+        self.collision_enabled: bool = True
+        self.obstacle_preset: str = "none"
         self.default_task_mode: str = "pose"
         self.current_task_mode: str = "pose"
 
@@ -236,6 +291,7 @@ class WebUISession:
                 "robots": items,
                 "control_modes": [m.value for m in ControlMode],
                 "task_modes": list(TASK_MODES),
+                "obstacles": list(_OBSTACLE_PRESETS),
                 "current": self._robot_metadata(),
             }
 
@@ -291,6 +347,167 @@ class WebUISession:
             "joints": joints,
         }
 
+    def _build_obstacle_body(self, preset: str) -> CollisionBody | None:
+        if preset == "none":
+            return None
+        kin = self.controller.kinematics
+        q_nom = kin.nominal_q
+        skel = self._compute_skeleton(q_nom)
+        ee_positions = [np.asarray(f["pos"], dtype=float) for f in skel["ee_frames"].values()]
+        if not ee_positions:
+            ee_positions = [np.array([0.4, 0.0, 0.3], dtype=float)]
+        ee_mean = np.mean(ee_positions, axis=0)
+        xy_norm = float(np.linalg.norm(ee_mean[:2]))
+        dir_xy = ee_mean[:2] / xy_norm if xy_norm > 0.05 else np.array([1.0, 0.0], dtype=float)
+        lat_xy = np.array([-dir_xy[1], dir_xy[0]], dtype=float)
+
+        if preset == "front_box":
+            if len(ee_positions) >= 2:
+                center = np.array(
+                    [
+                        max(0.26, float(ee_mean[0])),
+                        float(ee_mean[1]),
+                        max(0.18, float(ee_mean[2])),
+                    ],
+                    dtype=float,
+                )
+                half_extents = np.array([0.055, 0.055, 0.09], dtype=float)
+            else:
+                r_xy = max(0.26, xy_norm * 0.85)
+                c_xy = dir_xy * r_xy + lat_xy * 0.16
+                center = np.array([float(c_xy[0]), float(c_xy[1]), max(0.14, float(ee_mean[2]))], dtype=float)
+                half_extents = np.array([0.06, 0.06, 0.09], dtype=float)
+
+            for _ in range(14):
+                cand = CollisionBody(
+                    name="obstacle_front_box",
+                    primitive=Box(center=center.copy(), half_extents=half_extents),
+                    frame_name="world",
+                    is_obstacle=True,
+                    category="obstacle",
+                )
+                rep = self.collision_model.with_obstacles([cand]).check(q_nom)
+                if not rep.in_collision and rep.min_clearance_m >= 0.03:
+                    return cand
+                if len(ee_positions) >= 2:
+                    center[0] += 0.04
+                else:
+                    center[:2] += lat_xy * 0.04 + dir_xy * 0.02
+            return CollisionBody(
+                name="obstacle_front_box",
+                primitive=Box(center=center, half_extents=half_extents),
+                frame_name="world",
+                is_obstacle=True,
+                category="obstacle",
+            )
+
+        if preset == "table":
+            ee_min_z = min(float(p[2]) for p in ee_positions)
+            z_top = min(0.28, ee_min_z - 0.10)
+            half_extents = np.array([0.36, 0.48, 0.025], dtype=float)
+            r_center = max(0.58, xy_norm + 0.14)
+            c_xy = dir_xy * r_center
+            center = np.array([float(c_xy[0]), float(c_xy[1]), float(z_top - 0.025)], dtype=float)
+
+            for _ in range(16):
+                cand = CollisionBody(
+                    name="obstacle_table",
+                    primitive=Box(center=center.copy(), half_extents=half_extents),
+                    frame_name="world",
+                    is_obstacle=True,
+                    category="obstacle",
+                )
+                rep = self.collision_model.with_obstacles([cand]).check(q_nom)
+                if not rep.in_collision and rep.min_clearance_m >= 0.03:
+                    return cand
+                center[2] -= 0.04
+            return CollisionBody(
+                name="obstacle_table",
+                primitive=Box(center=center, half_extents=half_extents),
+                frame_name="world",
+                is_obstacle=True,
+                category="obstacle",
+            )
+
+        return None
+
+    def _apply_obstacle_preset(self, preset: str) -> None:
+        self.obstacle_preset = _normalize_obstacle_preset(preset)
+        self.collision_model.clear_obstacles()
+        obs = self._build_obstacle_body(self.obstacle_preset)
+        if obs is not None:
+            self.collision_model.add_obstacle(obs)
+
+    def _sync_controller_collision(self) -> None:
+        q_cur = self.controller.state_q.copy()
+        col = self.collision_model if self.collision_enabled else None
+        self.controller = self.profile.create_controller(collision_model=col)
+        self.controller.reset(q_cur)
+        self.motion_planner = NaturalMotionPlanner(
+            self.controller.position_ik,
+            collision_model=self.collision_model,
+            config=NaturalMotionConfig(),
+            velocity_ik=self.controller.velocity_ik,
+            control_spec=self.controller.control_spec,
+        )
+
+    def _apply_collision_options(
+        self,
+        *,
+        collision_enabled: Any = None,
+        obstacle: Any = None,
+    ) -> bool:
+        need_sync = False
+        if collision_enabled is not None:
+            flag = _parse_bool_flag(collision_enabled, name="collision_enabled")
+            if flag != self.collision_enabled:
+                self.collision_enabled = flag
+                need_sync = True
+        if obstacle is not None:
+            norm = _normalize_obstacle_preset(obstacle)
+            if norm != self.obstacle_preset:
+                self._apply_obstacle_preset(norm)
+        if need_sync:
+            self._sync_controller_collision()
+        return self.collision_enabled
+
+    def _compute_collision_payload(self, q: np.ndarray) -> tuple[dict[str, Any], dict[str, Any]]:
+        geom = _sanitize_wireframe_geometry(self.collision_model.wireframe_geometry(q))
+        cp = geom.get("closest_pair")
+        min_clr_mm = _finite_or_none(geom.get("min_clearance_mm"))
+        margin_m = _finite_or_none(geom.get("margin_m"))
+        margin_mm = margin_m * 1000.0 if margin_m is not None else 15.0
+
+        worst_pair: str | None = None
+        witness_a: list[float] | None = None
+        witness_b: list[float] | None = None
+        if isinstance(cp, Mapping):
+            worst_pair = f"{cp['body_a']} / {cp['body_b']}"
+            witness_a = [float(v) for v in cp["point_a"]]
+            witness_b = [float(v) for v in cp["point_b"]]
+
+        readout = {
+            "enabled": bool(self.collision_enabled),
+            "obstacle": self.obstacle_preset,
+            "in_collision": bool(geom.get("in_collision", False)),
+            "min_clearance_mm": min_clr_mm,
+            "margin_mm": float(margin_mm),
+            "worst_pair": worst_pair,
+            "witness_a": witness_a,
+            "witness_b": witness_b,
+        }
+        return readout, geom
+
+    def set_collision(
+        self,
+        *,
+        collision_enabled: Any = None,
+        obstacle: Any = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._apply_collision_options(collision_enabled=collision_enabled, obstacle=obstacle)
+            return self._build_state_response(self.controller.state_q)
+
     def load_robot(
         self,
         *,
@@ -299,6 +516,8 @@ class WebUISession:
         task_mode: str | None = None,
         base_frame: str | None = None,
         ee_frames: str | Sequence[str] | Mapping[str, str] | None = None,
+        collision_enabled: Any = None,
+        obstacle: Any = None,
     ) -> dict[str, Any]:
         with self._lock:
             if task_mode is not None:
@@ -371,9 +590,21 @@ class WebUISession:
             else:
                 raise ValueError("Specify either 'robot' (built-in name) or 'path' (local URDF/JSON)")
 
+            if collision_enabled is not None:
+                self.collision_enabled = _parse_bool_flag(collision_enabled, name="collision_enabled")
+            if obstacle is not None:
+                self.obstacle_preset = _normalize_obstacle_preset(obstacle)
+
             self.profile = profile
             self.controller = profile.create_controller()
             self.controller.reset(self.controller.kinematics.nominal_q)
+            kin = self.controller.kinematics
+            self.collision_model = CollisionModel.from_kinematics(
+                kin,
+                urdf_path=kin.config.urdf_path,
+            )
+            self._apply_obstacle_preset(self.obstacle_preset)
+            self._sync_controller_collision()
             q_cur = self.controller.state_q
             return self._build_state_response(q_cur)
 
@@ -508,6 +739,7 @@ class WebUISession:
     def _build_state_response(self, q: np.ndarray) -> dict[str, Any]:
         kin = self.controller.kinematics
         skeleton = self._compute_skeleton(q)
+        collision, collision_geometry = self._compute_collision_payload(q)
         return {
             "robot": self._robot_metadata(),
             "q": [float(x) for x in q],
@@ -515,10 +747,22 @@ class WebUISession:
             "ee_poses": skeleton["ee_frames"],
             "skeleton": skeleton,
             "limit_margin": self._compute_limit_margin(q),
+            "collision_enabled": bool(self.collision_enabled),
+            "obstacle": self.obstacle_preset,
+            "collision": collision,
+            "collision_geometry": collision_geometry,
         }
 
-    def compute_fk(self, *, q: Any = None, reset: bool = False) -> dict[str, Any]:
+    def compute_fk(
+        self,
+        *,
+        q: Any = None,
+        reset: bool = False,
+        collision_enabled: Any = None,
+        obstacle: Any = None,
+    ) -> dict[str, Any]:
         with self._lock:
+            self._apply_collision_options(collision_enabled=collision_enabled, obstacle=obstacle)
             kin = self.controller.kinematics
             if reset:
                 q_vec = kin.nominal_q.copy()
@@ -594,6 +838,10 @@ class WebUISession:
 
     def solve(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
+            use_collision = self._apply_collision_options(
+                collision_enabled=payload.get("collision_enabled"),
+                obstacle=payload.get("obstacle"),
+            )
             mode = ControlMode.coerce(payload.get("control_mode", payload.get("mode", "position")))
             task_mode = payload.get("task_mode")
             if task_mode is not None:
@@ -617,27 +865,49 @@ class WebUISession:
             if mode == ControlMode.POSITION:
                 targets = self._parse_targets(raw_targets)
                 t0 = time.perf_counter()
-                ik_res = self.controller.position_ik.solve(
-                    targets,
-                    q_init=q_cur,
-                    task_mode=task_mode,
-                )
-                elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                q_out = ik_res.q.copy() if (ik_res.success and np.isfinite(ik_res.q).all()) else q_cur.copy()
-                if ik_res.success:
+                if use_collision:
+                    nat_res = self.motion_planner.solve_natural_ik(
+                        targets,
+                        q_init=q_cur,
+                        check_collision=True,
+                        task_mode=task_mode,
+                    )
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    success = bool(nat_res.success)
+                    q_out = nat_res.q.copy() if (success and np.isfinite(nat_res.q).all()) else q_cur.copy()
+                    msg = nat_res.message
+                    iters = (
+                        int(nat_res.ik_result.iterations)
+                        if nat_res.ik_result is not None
+                        else int(nat_res.candidates_evaluated)
+                    )
+                else:
+                    ik_res = self.controller.position_ik.solve(
+                        targets,
+                        q_init=q_cur,
+                        task_mode=task_mode,
+                    )
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    success = bool(ik_res.success)
+                    q_out = ik_res.q.copy() if (success and np.isfinite(ik_res.q).all()) else q_cur.copy()
+                    msg = ik_res.message
+                    iters = int(ik_res.iterations)
+
+                if success:
                     self.controller.reset(q_out)
                 dq = q_out - q_cur
                 qd = np.zeros(kin.nq, dtype=float)
                 pos_err_mm, ori_err_deg, per_ee = self._evaluate_errors(q_out, targets, task_mode)
                 skeleton = self._compute_skeleton(q_out)
+                collision, collision_geometry = self._compute_collision_payload(q_out)
                 return {
-                    "success": bool(ik_res.success),
-                    "status": "OK" if ik_res.success else "FAIL",
+                    "success": success,
+                    "status": "OK" if success else "FAIL",
                     "control_mode": mode.value,
                     "task_mode": task_mode,
-                    "message": ik_res.message,
+                    "message": msg,
                     "solve_time_ms": float(elapsed_ms),
-                    "iterations": int(ik_res.iterations),
+                    "iterations": iters,
                     "pos_err_mm": float(pos_err_mm),
                     "ori_err_deg": float(ori_err_deg),
                     "per_ee_errors": per_ee,
@@ -652,6 +922,10 @@ class WebUISession:
                     "joint_deltas": kin.q_to_dict(dq),
                     "ee_poses": skeleton["ee_frames"],
                     "skeleton": skeleton,
+                    "collision_enabled": bool(self.collision_enabled),
+                    "obstacle": self.obstacle_preset,
+                    "collision": collision,
+                    "collision_geometry": collision_geometry,
                 }
 
             if mode == ControlMode.VELOCITY:
@@ -676,6 +950,7 @@ class WebUISession:
                 else:
                     pos_err_mm, ori_err_deg, per_ee = 0.0, 0.0, {}
                 skeleton = self._compute_skeleton(cmd.q)
+                collision, collision_geometry = self._compute_collision_payload(cmd.q)
                 scale = float(cmd.velocity_result.scale) if cmd.velocity_result is not None else 1.0
                 return {
                     "success": bool(cmd.success),
@@ -699,6 +974,10 @@ class WebUISession:
                     "joint_deltas": cmd.joint_deltas,
                     "ee_poses": skeleton["ee_frames"],
                     "skeleton": skeleton,
+                    "collision_enabled": bool(self.collision_enabled),
+                    "obstacle": self.obstacle_preset,
+                    "collision": collision,
+                    "collision_geometry": collision_geometry,
                 }
 
             if mode == ControlMode.DELTA_POSITION:
@@ -723,6 +1002,7 @@ class WebUISession:
                 else:
                     pos_err_mm, ori_err_deg, per_ee = 0.0, 0.0, {}
                 skeleton = self._compute_skeleton(cmd.q)
+                collision, collision_geometry = self._compute_collision_payload(cmd.q)
                 iters = int(cmd.ik_result.iterations) if cmd.ik_result is not None else None
                 return {
                     "success": bool(cmd.success),
@@ -746,6 +1026,10 @@ class WebUISession:
                     "joint_deltas": cmd.joint_deltas,
                     "ee_poses": skeleton["ee_frames"],
                     "skeleton": skeleton,
+                    "collision_enabled": bool(self.collision_enabled),
+                    "obstacle": self.obstacle_preset,
+                    "collision": collision,
+                    "collision_geometry": collision_geometry,
                 }
 
             raise ValueError(f"Unsupported control_mode: {mode}")
@@ -766,11 +1050,16 @@ class WebUISession:
             safe_hi = np.maximum(high - margin, kin.nominal_q)
 
             amp = np.where(is_rev, np.minimum(0.75, 0.35 * span), np.minimum(0.30, 0.35 * span))
-            q_sample = np.clip(kin.nominal_q + rng.uniform(-amp, amp), safe_lo, safe_hi)
-
-            # Avoid exact elbow singularity on SCARA.
-            if self.robot_id == "scara_4dof" and kin.nq >= 2 and abs(q_sample[1]) < 0.25:
-                q_sample[1] = math.copysign(0.45, q_sample[1] if q_sample[1] != 0.0 else 1.0)
+            q_sample = kin.nominal_q.copy()
+            attempts = 20 if self.collision_enabled else 1
+            for _ in range(attempts):
+                cand = np.clip(kin.nominal_q + rng.uniform(-amp, amp), safe_lo, safe_hi)
+                # Avoid exact elbow singularity on SCARA.
+                if self.robot_id == "scara_4dof" and kin.nq >= 2 and abs(cand[1]) < 0.25:
+                    cand[1] = math.copysign(0.45, cand[1] if cand[1] != 0.0 else 1.0)
+                q_sample = cand
+                if not self.collision_enabled or self.collision_model.is_collision_free(cand):
+                    break
 
             poses = kin.forward_kinematics(q_sample)
             serialized = {ee: _serialize_pose(p) for ee, p in poses.items()}
@@ -780,8 +1069,178 @@ class WebUISession:
                 "targets": serialized,
             }
 
+    def plan_motion(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._apply_collision_options(
+                collision_enabled=payload.get("collision_enabled"),
+                obstacle=payload.get("obstacle"),
+            )
+            if payload.get("check_collision") is not None:
+                use_collision = _parse_bool_flag(payload["check_collision"], name="check_collision")
+            else:
+                use_collision = self.collision_enabled
+
+            kin = self.controller.kinematics
+            raw_waypoints = payload.get("waypoints")
+            raw_targets = payload.get("targets")
+            if raw_waypoints is not None:
+                if not isinstance(raw_waypoints, Sequence) or isinstance(raw_waypoints, (str, bytes)) or not raw_waypoints:
+                    raise ValueError("waypoints must be a non-empty list of target mappings")
+                parsed_wps = [self._parse_targets(wp) for wp in raw_waypoints]
+                targets_arg: Any = parsed_wps if len(parsed_wps) > 1 else parsed_wps[0]
+            elif raw_targets is not None:
+                parsed_wps = [self._parse_targets(raw_targets)]
+                targets_arg = parsed_wps[0]
+            else:
+                raise ValueError("plan_motion requires 'targets' or 'waypoints'")
+
+            task_mode = payload.get("task_mode")
+            if task_mode is not None:
+                task_mode = validate_task_mode(str(task_mode))
+                self.current_task_mode = task_mode
+            else:
+                task_mode = self.current_task_mode
+
+            q_start = (
+                self._parse_q(payload["q_start"], clip_to_limits=True)
+                if payload.get("q_start") is not None
+                else (
+                    self._parse_q(payload["q"], clip_to_limits=True)
+                    if payload.get("q") is not None
+                    else self.controller.state_q
+                )
+            )
+            dt = float(payload.get("dt", 0.02))
+            if not math.isfinite(dt) or dt <= 0.0:
+                raise ValueError("dt must be positive and finite")
+
+            rng_seed_raw = payload.get("rng_seed")
+            rng_seed = int(rng_seed_raw) if rng_seed_raw is not None else None
+
+            t0 = time.perf_counter()
+            plan = self.motion_planner.plan_motion(
+                q_start,
+                targets_arg,
+                dt=dt,
+                check_collision=use_collision,
+                rng_seed=rng_seed,
+                task_mode=task_mode,
+            )
+            solve_ms = (time.perf_counter() - t0) * 1000.0
+
+            if not plan.success or not plan.points:
+                skeleton = self._compute_skeleton(q_start)
+                collision, collision_geometry = self._compute_collision_payload(q_start)
+                min_clr = _finite_or_none(plan.min_clearance_m)
+                return {
+                    "success": False,
+                    "status": "FAIL",
+                    "control_mode": "plan_motion",
+                    "task_mode": task_mode,
+                    "message": plan.message,
+                    "solve_ms": float(solve_ms),
+                    "solve_time_ms": float(solve_ms),
+                    "detour_used": bool(plan.detour_used),
+                    "duration_s": 0.0,
+                    "dt": dt,
+                    "num_points": 0,
+                    "min_clearance_mm": min_clr * 1000.0 if min_clr is not None else None,
+                    "in_collision": bool(plan.in_collision),
+                    "max_vel_ratio": float(plan.max_vel_ratio),
+                    "max_acc_ratio": float(plan.max_acc_ratio),
+                    "max_jerk_ratio": float(plan.max_jerk_ratio),
+                    "pos_err_mm": 0.0,
+                    "ori_err_deg": 0.0,
+                    "limit_margin": self._compute_limit_margin(q_start),
+                    "collision_enabled": bool(self.collision_enabled),
+                    "obstacle": self.obstacle_preset,
+                    "collision": collision,
+                    "collision_geometry": collision_geometry,
+                    "points": [],
+                    "ee_paths": {},
+                    "q": [float(x) for x in q_start],
+                    "joint_positions": kin.q_to_dict(q_start),
+                    "ee_poses": skeleton["ee_frames"],
+                    "skeleton": skeleton,
+                }
+
+            all_pts = plan.points
+            max_frames = 240
+            if len(all_pts) <= max_frames:
+                indices = list(range(len(all_pts)))
+            else:
+                idx_arr = np.linspace(0, len(all_pts) - 1, max_frames, dtype=int)
+                indices = sorted(set(int(i) for i in idx_arr) | {0, len(all_pts) - 1})
+
+            ee_names = list(kin.ee_frame_ids.keys())
+            ee_paths: dict[str, list[list[float]]] = {ee: [] for ee in ee_names}
+            frames: list[dict[str, Any]] = []
+            for idx in indices:
+                pt = all_pts[idx]
+                skel = self._compute_skeleton(pt.q)
+                col_f, geom_f = self._compute_collision_payload(pt.q)
+                for ee in ee_names:
+                    ee_paths[ee].append(skel["ee_frames"][ee]["pos"])
+                frames.append(
+                    {
+                        "index": int(idx),
+                        "time_s": float(pt.time_s),
+                        "q": [float(x) for x in pt.q],
+                        "joint_positions": pt.joint_positions,
+                        "ee_poses": skel["ee_frames"],
+                        "skeleton": skel,
+                        "collision": col_f,
+                        "collision_geometry": geom_f,
+                        "min_clearance_mm": col_f["min_clearance_mm"],
+                    }
+                )
+
+            q_final = np.asarray(plan.q_goal, dtype=float)
+            self.controller.reset(q_final)
+            last_wp = parsed_wps[-1]
+            pos_err_mm, ori_err_deg, per_ee = self._evaluate_errors(q_final, last_wp, task_mode)
+            final_frame = frames[-1]
+            min_clr = _finite_or_none(plan.min_clearance_m)
+
+            return {
+                "success": True,
+                "status": "OK",
+                "control_mode": "plan_motion",
+                "task_mode": task_mode,
+                "message": plan.message,
+                "solve_ms": float(solve_ms),
+                "solve_time_ms": float(solve_ms),
+                "detour_used": bool(plan.detour_used),
+                "duration_s": float(plan.duration_s),
+                "dt": dt,
+                "num_points": len(all_pts),
+                "min_clearance_mm": min_clr * 1000.0 if min_clr is not None else None,
+                "in_collision": bool(plan.in_collision),
+                "max_vel_ratio": float(plan.max_vel_ratio),
+                "max_acc_ratio": float(plan.max_acc_ratio),
+                "max_jerk_ratio": float(plan.max_jerk_ratio),
+                "pos_err_mm": float(pos_err_mm),
+                "ori_err_deg": float(ori_err_deg),
+                "per_ee_errors": per_ee,
+                "limit_margin": self._compute_limit_margin(q_final),
+                "collision_enabled": bool(self.collision_enabled),
+                "obstacle": self.obstacle_preset,
+                "collision": final_frame["collision"],
+                "collision_geometry": final_frame["collision_geometry"],
+                "points": frames,
+                "ee_paths": ee_paths,
+                "q": [float(x) for x in q_final],
+                "joint_positions": kin.q_to_dict(q_final),
+                "ee_poses": final_frame["ee_poses"],
+                "skeleton": final_frame["skeleton"],
+            }
+
     def plan_trajectory(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
+            self._apply_collision_options(
+                collision_enabled=payload.get("collision_enabled"),
+                obstacle=payload.get("obstacle"),
+            )
             kin = self.controller.kinematics
             raw_waypoints = payload.get("waypoints")
             if raw_waypoints is None and payload.get("targets") is not None:
@@ -818,11 +1277,13 @@ class WebUISession:
                 q_start=q_start,
                 dt=dt,
                 profile=profile,
+                check_collision=self.collision_enabled,
                 task_mode=task_mode,
             )
 
             if not cmd.success or not cmd.trajectory:
                 skeleton = self._compute_skeleton(q_start)
+                collision, collision_geometry = self._compute_collision_payload(q_start)
                 return {
                     "success": False,
                     "status": "FAIL",
@@ -835,6 +1296,7 @@ class WebUISession:
                     "num_points": 0,
                     "duration_s": 0.0,
                     "dt": dt,
+                    "detour_used": False,
                     "pos_err_mm": 0.0,
                     "ori_err_deg": 0.0,
                     "limit_margin": self._compute_limit_margin(q_start),
@@ -846,6 +1308,10 @@ class WebUISession:
                     "joint_positions": kin.q_to_dict(q_start),
                     "ee_poses": skeleton["ee_frames"],
                     "skeleton": skeleton,
+                    "collision_enabled": bool(self.collision_enabled),
+                    "obstacle": self.obstacle_preset,
+                    "collision": collision,
+                    "collision_geometry": collision_geometry,
                 }
 
             all_pts = cmd.trajectory
@@ -862,6 +1328,7 @@ class WebUISession:
             for idx in indices:
                 pt = all_pts[idx]
                 skel = self._compute_skeleton(pt.q)
+                col_f, geom_f = self._compute_collision_payload(pt.q)
                 for ee in ee_names:
                     ee_paths[ee].append(skel["ee_frames"][ee]["pos"])
                 frames.append(
@@ -872,12 +1339,16 @@ class WebUISession:
                         "joint_positions": pt.joint_positions,
                         "ee_poses": skel["ee_frames"],
                         "skeleton": skel,
+                        "collision": col_f,
+                        "collision_geometry": geom_f,
+                        "min_clearance_mm": col_f["min_clearance_mm"],
                     }
                 )
 
             last_wp = parsed_wps[-1]
             pos_err_mm, ori_err_deg, per_ee = self._evaluate_errors(cmd.q, last_wp, task_mode)
-            final_skel = frames[-1]["skeleton"]
+            final_frame = frames[-1]
+            final_skel = final_frame["skeleton"]
             duration_s = float(all_pts[-1].time_s)
 
             return {
@@ -892,6 +1363,7 @@ class WebUISession:
                 "num_points": len(all_pts),
                 "duration_s": duration_s,
                 "dt": dt,
+                "detour_used": "detour=yes" in str(cmd.message).lower(),
                 "pos_err_mm": float(pos_err_mm),
                 "ori_err_deg": float(ori_err_deg),
                 "per_ee_errors": per_ee,
@@ -906,6 +1378,10 @@ class WebUISession:
                 "joint_deltas": cmd.joint_deltas,
                 "ee_poses": final_skel["ee_frames"],
                 "skeleton": final_skel,
+                "collision_enabled": bool(self.collision_enabled),
+                "obstacle": self.obstacle_preset,
+                "collision": final_frame["collision"],
+                "collision_geometry": final_frame["collision_geometry"],
             }
 
 
@@ -1014,6 +1490,8 @@ class _IKRequestHandler(BaseHTTPRequestHandler):
                     task_mode=body.get("task_mode"),
                     base_frame=body.get("base_frame"),
                     ee_frames=body.get("ee_frames"),
+                    collision_enabled=body.get("collision_enabled"),
+                    obstacle=body.get("obstacle"),
                 )
                 self._send_json(HTTPStatus.OK, result)
                 return
@@ -1021,11 +1499,24 @@ class _IKRequestHandler(BaseHTTPRequestHandler):
                 result = self.server.session.compute_fk(
                     q=body.get("q"),
                     reset=bool(body.get("reset", False)),
+                    collision_enabled=body.get("collision_enabled"),
+                    obstacle=body.get("obstacle"),
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
+            if path == "/api/collision":
+                result = self.server.session.set_collision(
+                    collision_enabled=body.get("collision_enabled"),
+                    obstacle=body.get("obstacle"),
                 )
                 self._send_json(HTTPStatus.OK, result)
                 return
             if path == "/api/solve":
                 result = self.server.session.solve(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+            if path == "/api/plan_motion":
+                result = self.server.session.plan_motion(body)
                 self._send_json(HTTPStatus.OK, result)
                 return
             if path == "/api/random":

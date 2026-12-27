@@ -64,5 +64,7 @@ traj = controller.step(mode=ControlMode.TRAJECTORY, waypoints=[target])
 - `GeneralPositionIK` 默认使用 LM。冗余机构可开启 `diversity=True` 获取候选，并通过 `validator` 做额外约束校验。可选 CasADi 离线导出命令需要显式传入 `python -m ik.gen_so --config robot.json`。
 - `GeneralVelocityIK` 支持独立链和共享腰部链、3D/4D/5D/6D 部分任务掩码、加速度约束、可操作度零空间优化、限位 QP 与直线跟踪。
 - `ik.calibration` 提供面向真实相机的 6D 运动学自标定（`ArucoTracker` + `KinematicCalibrator` + `CalibrationProfile`）与 `GeneralPositionIK.solve_calibrated(...)`，自动固定末端共线关节零偏避免秩亏、使用多高度参考标记检测相机漂移，并对冻结文件做 SHA-256 与 URDF 指纹校验。安装可选视觉依赖：`pip install ".[vision]"`；生成可打印标定板：`python -m ik.calibration generate-markers --ids 1 10 11 12 --out markers`。
+- `ik.collision` 与 `ik.motion` 提供纯 NumPy + Pinocchio 的自碰撞/障碍物有符号距离检测、解析排斥梯度、自然避障 IK、Bi-RRT 绕障路径规划与 C² 最小加加速度平滑轨迹生成（`CollisionModel` / `NaturalMotionPlanner`，已集成至 `UniversalIKController`）。
+- `python -m ik.webui` 提供极简 CAD 工程界面，支持 7 类预设机型与本地 URDF/JSON 加载、碰撞胶囊与工作空间障碍物（`none`/`box`/`table`）3D 线框显示，以及一键自然避障规划与 60 FPS 回放。
 - 数值求解通过仅表示满足请求的运动学约束。碰撞、执行时序、传感器标定和设备限幅由调用层检查。本分支没有设备通信入口。
 - 分支维护规则见 [AGENTS.md](AGENTS.md)。

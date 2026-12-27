@@ -14,6 +14,17 @@ from .calibration import (
     ReferenceCheckResult,
     check_camera_reference_markers,
 )
+from .collision import (
+    Box,
+    Capsule,
+    CollisionBody,
+    CollisionModel,
+    CollisionPairDistance,
+    CollisionPrimitive,
+    CollisionReport,
+    PathCollisionReport,
+    Sphere,
+)
 from .config import (
     EndEffectorConfig,
     LineTrackingConfig,
@@ -33,6 +44,12 @@ from .control import (
     UniversalIKController,
 )
 from .kinematics import RobotKinematics
+from .motion import (
+    MotionPlanResult,
+    NaturalIKResult,
+    NaturalMotionConfig,
+    NaturalMotionPlanner,
+)
 from .position_ik import GeneralPositionIK
 from .profiles import (
     RobotProfile,
@@ -62,10 +79,17 @@ __all__ = [
     "ArmCalibration",
     "ArucoMarkerMount",
     "ArucoTracker",
+    "Box",
     "CalibrationBounds",
     "CalibrationProfile",
     "CalibrationResult",
     "CameraModel",
+    "Capsule",
+    "CollisionBody",
+    "CollisionModel",
+    "CollisionPairDistance",
+    "CollisionPrimitive",
+    "CollisionReport",
     "ControlCommand",
     "ControlMode",
     "EndEffectorConfig",
@@ -79,6 +103,11 @@ __all__ = [
     "KinematicCalibrator",
     "LineTrackingConfig",
     "MarkerObservation",
+    "MotionPlanResult",
+    "NaturalIKResult",
+    "NaturalMotionConfig",
+    "NaturalMotionPlanner",
+    "PathCollisionReport",
     "Pose",
     "PositionIKConfig",
     "ReferenceCheckResult",
@@ -87,6 +116,7 @@ __all__ = [
     "RobotKinematics",
     "RobotProfile",
     "SafetyGuard",
+    "Sphere",
     "StraightLine",
     "TASK_MODES",
     "TrajectoryPoint",

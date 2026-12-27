@@ -20,6 +20,8 @@ from .types import IKResult, Pose, Twist, VelocityResult
 from .velocity_ik import GeneralVelocityIK
 
 if TYPE_CHECKING:
+    from .collision import CollisionModel
+    from .motion import NaturalMotionConfig, NaturalMotionPlanner
     from .profiles import RobotProfile
 
 
@@ -1133,6 +1135,8 @@ class UniversalIKController:
         control_spec: RobotControlSpec | None = None,
         calibration: CalibrationProfile | None = None,
         kinematics: RobotKinematics | None = None,
+        collision_model: CollisionModel | None = None,
+        motion_config: NaturalMotionConfig | None = None,
         strict_urdf_check: bool = False,
     ) -> None:
         self.robot_config = robot_config
@@ -1145,6 +1149,9 @@ class UniversalIKController:
             robot_config, self.position_config, kinematics=self.kinematics
         )
         self._velocity_ik: GeneralVelocityIK | None = None
+        self.collision_model: CollisionModel | None = collision_model
+        self.motion_config: NaturalMotionConfig | None = motion_config
+        self._motion_planner: NaturalMotionPlanner | None = None
         self.calibration = calibration
         if calibration is not None and calibration.config_fingerprint != self.kinematics.config_fingerprint():
             raise ValueError("CalibrationProfile config_fingerprint does not match RobotKinematics")
@@ -1159,6 +1166,8 @@ class UniversalIKController:
         *,
         calibration: CalibrationProfile | None = None,
         kinematics: RobotKinematics | None = None,
+        collision_model: CollisionModel | None = None,
+        motion_config: NaturalMotionConfig | None = None,
     ) -> UniversalIKController:
         return cls(
             profile.robot_config,
@@ -1167,7 +1176,30 @@ class UniversalIKController:
             control_spec=profile.control_spec,
             calibration=calibration,
             kinematics=kinematics,
+            collision_model=collision_model,
+            motion_config=motion_config,
         )
+
+    @property
+    def motion_planner(self) -> NaturalMotionPlanner:
+        """Lazily constructed NaturalMotionPlanner synced with this controller's collision model."""
+        if self._motion_planner is None:
+            from .motion import NaturalMotionPlanner
+
+            self._motion_planner = NaturalMotionPlanner(
+                self.position_ik,
+                collision_model=self.collision_model,
+                config=self.motion_config,
+                velocity_ik=self._velocity_ik,
+                calibration=self.calibration,
+                mapping=self.mapping,
+                control_spec=self.control_spec,
+            )
+        else:
+            self._motion_planner.collision_model = self.collision_model
+            if self.motion_config is not None:
+                self._motion_planner.config = self.motion_config
+        return self._motion_planner
 
     @property
     def velocity_ik(self) -> GeneralVelocityIK:
@@ -1421,6 +1453,57 @@ class UniversalIKController:
             )
         return twists
 
+    def _to_actual_q(self, q_cmd: np.ndarray, cal: CalibrationProfile | None) -> np.ndarray:
+        if cal is None:
+            return q_cmd
+        return cal.measured_to_actual_q(q_cmd, self.kinematics)
+
+    def _project_repulsion_nullspace(
+        self,
+        q_eval: np.ndarray,
+        ee_names: Sequence[str],
+        dq_repel: np.ndarray,
+    ) -> np.ndarray:
+        """Project collision repulsion gradient into exact task nullspace of commanded EEs."""
+        kin = self.kinematics
+        data = kin.get_data()
+        pin.computeJointJacobians(kin.model, data, q_eval)
+        pin.updateFramePlacements(kin.model, data)
+
+        ee_set = set(ee_names)
+        dq_null = np.zeros(kin.nq, dtype=float)
+        joint_scales = np.where(
+            kin.prismatic_mask,
+            max(1e-3, float(self.velocity_config.prismatic_scale_m)),
+            1.0,
+        )
+        for group in kin.ee_groups:
+            group_ees = [name for name in group if name in ee_set]
+            if not group_ees:
+                continue
+            q_idx, v_idx = self.position_ik._group_joint_indices(tuple(group_ees))
+            jac_blocks = []
+            for name in group_ees:
+                _, j_ee = kin.pose_and_jacobian_in_base(
+                    q_eval, name, precomputed_data=data, v_indices=v_idx
+                )
+                jac_blocks.append(j_ee)
+            jac = jac_blocks[0] if len(jac_blocks) == 1 else np.vstack(jac_blocks)
+            if jac.shape[0] >= jac.shape[1]:
+                continue
+            js = joint_scales[q_idx]
+            j_s = jac * js[None, :]
+            _, s, vt = np.linalg.svd(j_s, full_matrices=False)
+            j_norm = float(s[0]) if s.size > 0 else 0.0
+            rank_tol = np.finfo(float).eps * max(j_s.shape) * j_norm
+            row_space = vt[s > rank_tol]
+            if row_space.shape[0] >= q_idx.size:
+                continue
+            g_sub = dq_repel[q_idx] / js
+            g_null = g_sub - row_space.T @ (row_space @ g_sub)
+            dq_null[q_idx] = js * g_null
+        return dq_null
+
     def step_position(
         self,
         targets: Mapping[str, Any],
@@ -1429,6 +1512,7 @@ class UniversalIKController:
         q_measured_driver: Sequence[float] | np.ndarray | Mapping[Any, float] | None = None,
         dt: float | None = None,
         calibration: CalibrationProfile | None = None,
+        check_collision: bool = True,
         **solver_kwargs: Any,
     ) -> ControlCommand:
         """Solve position IK and apply stateful velocity/accel/jerk/step/limit clamping."""
@@ -1437,16 +1521,103 @@ class UniversalIKController:
         q_ref = self._resolve_q_ref(q_measured, q_measured_driver)
         cal = self._resolve_calibration(calibration)
         q_seed = self.safety.q if q_ref is None else q_ref
+        use_collision = bool(check_collision and self.collision_model is not None)
 
-        if cal is not None:
-            ik_res = self.position_ik.solve_calibrated(targets, cal, q_init=q_seed, **solver_kwargs)
-        else:
-            ik_res = self.position_ik.solve(targets, q_init=q_seed, **solver_kwargs)
-
-        if ik_res.success and np.isfinite(ik_res.q).all():
-            q_next, v_act, dq, clamped, reasons = self.safety.apply_position_target(
-                ik_res.q, step_dt, q_ref=q_ref
+        if use_collision:
+            planner = self.motion_planner
+            orig_cal = planner.calibration
+            planner.calibration = cal
+            try:
+                nat_res = planner.solve_natural_ik(
+                    targets,
+                    q_init=q_seed,
+                    check_collision=True,
+                    **solver_kwargs,
+                )
+            finally:
+                planner.calibration = orig_cal
+            ik_res = nat_res.ik_result or IKResult(
+                success=nat_res.success,
+                q=nat_res.q,
+                joint_positions=nat_res.joint_positions,
+                position_errors=nat_res.position_errors,
+                orientation_errors=nat_res.orientation_errors,
+                iterations=0,
+                solve_time_s=nat_res.solve_time_s,
+                message=nat_res.message,
             )
+            ik_ok = nat_res.success and (not nat_res.in_collision) and np.isfinite(nat_res.q).all()
+        else:
+            if cal is not None:
+                ik_res = self.position_ik.solve_calibrated(targets, cal, q_init=q_seed, **solver_kwargs)
+            else:
+                ik_res = self.position_ik.solve(targets, q_init=q_seed, **solver_kwargs)
+            ik_ok = ik_res.success and np.isfinite(ik_res.q).all()
+
+        if ik_ok:
+            if use_collision and self.collision_model is not None:
+                snap = (
+                    self.safety.q.copy(),
+                    self.safety.v.copy(),
+                    self.safety.a.copy(),
+                    self.safety.initialized,
+                )
+                q_base = (
+                    self.safety.q.copy()
+                    if q_ref is None
+                    else np.clip(q_ref, self.safety.lower_limits, self.safety.upper_limits)
+                )
+                q_next, v_act, dq, clamped, reasons = self.safety.apply_position_target(
+                    ik_res.q, step_dt, q_ref=q_ref
+                )
+                eff_margin = self.motion_planner.config.collision_margin_m
+                q_base_act = self._to_actual_q(q_base, cal)
+                q_next_act = self._to_actual_q(q_next, cal)
+                seg_rep = self.collision_model.check_path(
+                    [q_base_act, q_next_act],
+                    margin=eff_margin,
+                    max_step_rad=self.motion_planner.config.path_check_step_rad,
+                    max_step_m=self.motion_planner.config.path_check_step_m,
+                )
+                if seg_rep.in_collision:
+                    # Reject penetrating step and hold safely without entering the obstacle.
+                    self.safety.q, self.safety.v, self.safety.a, self.safety.initialized = snap
+                    q_hold, v_hold, dq_hold, _, hold_reasons = self.safety.hold_safe(step_dt, q_ref=q_ref)
+                    if self.collision_model.check_path(
+                        [q_base_act, self._to_actual_q(q_hold, cal)],
+                        margin=eff_margin,
+                        max_step_rad=self.motion_planner.config.path_check_step_rad,
+                        max_step_m=self.motion_planner.config.path_check_step_m,
+                    ).in_collision:
+                        zeros = np.zeros(self.kinematics.nq, dtype=float)
+                        self.safety.reset(q_base, zeros, zeros)
+                        q_hold, v_hold, dq_hold = q_base.copy(), zeros, zeros
+                    all_reasons = (
+                        hold_reasons
+                        if "collision_avoidance" in hold_reasons
+                        else (*hold_reasons, "collision_avoidance")
+                    )
+                    return self._build_command(
+                        mode=ControlMode.POSITION,
+                        success=False,
+                        q=q_hold,
+                        qd=v_hold,
+                        dq=dq_hold,
+                        clamped=True,
+                        clamp_reasons=all_reasons,
+                        dt=step_dt,
+                        solve_time_s=time.perf_counter() - t0,
+                        message=(
+                            f"position step blocked by collision "
+                            f"(min_clearance={seg_rep.min_clearance_m * 1000.0:.2f}mm)"
+                        ),
+                        ik_result=ik_res,
+                    )
+            else:
+                q_next, v_act, dq, clamped, reasons = self.safety.apply_position_target(
+                    ik_res.q, step_dt, q_ref=q_ref
+                )
+
             msg = ik_res.message if not clamped else f"{ik_res.message} (clamped: {', '.join(reasons)})"
             return self._build_command(
                 mode=ControlMode.POSITION,
@@ -1463,6 +1634,9 @@ class UniversalIKController:
             )
 
         q_next, v_act, dq, clamped, reasons = self.safety.hold_safe(step_dt, q_ref=q_ref)
+        if use_collision and nat_res.in_collision and "collision_avoidance" not in reasons:
+            reasons = (*reasons, "collision_avoidance")
+            clamped = True
         return self._build_command(
             mode=ControlMode.POSITION,
             success=False,
@@ -1486,6 +1660,7 @@ class UniversalIKController:
         q_measured_driver: Sequence[float] | np.ndarray | Mapping[Any, float] | None = None,
         dt: float | None = None,
         calibration: CalibrationProfile | None = None,
+        check_collision: bool = True,
         **solver_kwargs: Any,
     ) -> ControlCommand:
         """Solve differential/velocity IK from Cartesian twists or pose-error servo targets."""
@@ -1496,6 +1671,7 @@ class UniversalIKController:
         q_ref = self._resolve_q_ref(q_measured, q_measured_driver)
         cal = self._resolve_calibration(calibration)
         q_cur = self.safety.q if q_ref is None else np.clip(q_ref, self.safety.lower_limits, self.safety.upper_limits)
+        use_collision = bool(check_collision and self.collision_model is not None)
 
         cmd_twists = (
             twists
@@ -1525,9 +1701,103 @@ class UniversalIKController:
                 if jname in self.kinematics.joint_q_indices:
                     v_des[self.kinematics.joint_q_indices[jname]] = float(val)
             if np.isfinite(v_des).all():
-                q_next, v_act, dq, clamped, reasons = self.safety.apply_velocity_target(
-                    v_des, step_dt, q_ref=q_ref
-                )
+                collision_clamped = False
+                if use_collision and self.collision_model is not None:
+                    cm = self.collision_model
+                    mcfg = self.motion_planner.config
+                    eff_margin = mcfg.collision_margin_m
+                    d_infl = max(eff_margin + 0.02, mcfg.clearance_influence_m)
+
+                    # 1. Smooth nullspace collision repulsion (pushes elbows/links away from torso/obstacles).
+                    dq_repel = cm.repulsion_gradient(
+                        q_eval,
+                        influence_distance_m=d_infl,
+                        gain=mcfg.velocity_repulsion_gain,
+                    )
+                    if float(np.linalg.norm(dq_repel)) > 1e-8:
+                        dq_repel_null = self._project_repulsion_nullspace(
+                            q_eval, tuple(cmd_twists.keys()), dq_repel
+                        )
+                        max_repel = 0.5 * self.safety.max_velocities
+                        v_des = v_des + np.clip(dq_repel_null, -max_repel, max_repel)
+
+                    # 2. Hard-stop guard: remove velocity components moving deeper into collision boundaries.
+                    guard_thresh = eff_margin + 0.02
+                    active_jacs = cm.active_distance_jacobians(q_eval, threshold_m=guard_thresh)
+                    if active_jacs:
+                        for _ in range(4):
+                            changed = False
+                            for pair, j_dist in active_jacs:
+                                j_norm2 = float(np.dot(j_dist, j_dist))
+                                if j_norm2 <= 1e-12:
+                                    continue
+                                if pair.distance_m <= eff_margin:
+                                    # At or inside margin: disallow any inward motion (J_d @ v < 0).
+                                    min_rate = 0.0
+                                else:
+                                    # Near margin: prevent single-step penetration past eff_margin.
+                                    min_rate = -(pair.distance_m - eff_margin) / step_dt
+                                rate = float(np.dot(j_dist, v_des))
+                                if rate < min_rate - 1e-12:
+                                    v_des = v_des + ((min_rate - rate) / j_norm2) * j_dist
+                                    collision_clamped = True
+                                    changed = True
+                            if not changed:
+                                break
+
+                    # 3. Verify swept step [q_cur, q_next] doesn't penetrate margin; scale back if needed.
+                    snap = (
+                        self.safety.q.copy(),
+                        self.safety.v.copy(),
+                        self.safety.a.copy(),
+                        self.safety.initialized,
+                    )
+                    q_next, v_act, dq, clamped, reasons = self.safety.apply_velocity_target(
+                        v_des, step_dt, q_ref=q_ref
+                    )
+                    q_next_act = self._to_actual_q(q_next, cal)
+                    cur_clear = cm.min_clearance(q_eval)
+                    seg_rep = cm.check_path(
+                        [q_eval, q_next_act],
+                        margin=eff_margin,
+                        max_step_rad=mcfg.path_check_step_rad,
+                        max_step_m=mcfg.path_check_step_m,
+                    )
+                    if seg_rep.in_collision and not (
+                        cur_clear < eff_margin and cm.min_clearance(q_next_act) > cur_clear + 1e-6
+                    ):
+                        collision_clamped = True
+                        found_safe = False
+                        for scale_try in (0.5, 0.25, 0.0):
+                            self.safety.q, self.safety.v, self.safety.a, self.safety.initialized = snap
+                            q_try, v_try, dq_try, cl_try, rs_try = self.safety.apply_velocity_target(
+                                v_des * scale_try, step_dt, q_ref=q_ref
+                            )
+                            q_try_act = self._to_actual_q(q_try, cal)
+                            if not cm.check_path(
+                                [q_eval, q_try_act],
+                                margin=eff_margin,
+                                max_step_rad=mcfg.path_check_step_rad,
+                                max_step_m=mcfg.path_check_step_m,
+                            ).in_collision:
+                                q_next, v_act, dq, clamped, reasons = q_try, v_try, dq_try, cl_try, rs_try
+                                found_safe = True
+                                break
+                        if not found_safe:
+                            zeros = np.zeros(self.kinematics.nq, dtype=float)
+                            self.safety.reset(q_cur, zeros, zeros)
+                            q_next, v_act, dq = q_cur.copy(), zeros, zeros
+                            clamped = True
+                            reasons = ()
+
+                    if collision_clamped:
+                        clamped = True
+                        if "collision_avoidance" not in reasons:
+                            reasons = (*reasons, "collision_avoidance")
+                else:
+                    q_next, v_act, dq, clamped, reasons = self.safety.apply_velocity_target(
+                        v_des, step_dt, q_ref=q_ref
+                    )
                 msg = vel_res.message if not clamped else f"{vel_res.message} (clamped: {', '.join(reasons)})"
                 return self._build_command(
                     mode=ControlMode.VELOCITY,
@@ -1544,6 +1814,16 @@ class UniversalIKController:
                 )
 
         q_next, v_act, dq, clamped, reasons = self.safety.hold_safe(step_dt, q_ref=q_ref)
+        if (
+            use_collision
+            and self.collision_model is not None
+            and self.collision_model.check(
+                q_eval, margin=self.motion_planner.config.collision_margin_m
+            ).in_collision
+            and "collision_avoidance" not in reasons
+        ):
+            reasons = (*reasons, "collision_avoidance")
+            clamped = True
         return self._build_command(
             mode=ControlMode.VELOCITY,
             success=False,
@@ -1567,6 +1847,7 @@ class UniversalIKController:
         q_measured_driver: Sequence[float] | np.ndarray | Mapping[Any, float] | None = None,
         dt: float | None = None,
         calibration: CalibrationProfile | None = None,
+        check_collision: bool = True,
         **solver_kwargs: Any,
     ) -> ControlCommand:
         """Compute bounded incremental joint deltas dq for streaming / teleop controllers."""
@@ -1582,6 +1863,7 @@ class UniversalIKController:
                 q_measured_driver=q_measured_driver,
                 dt=step_dt,
                 calibration=calibration,
+                check_collision=check_collision,
                 **solver_kwargs,
             )
             return self._build_command(
@@ -1604,6 +1886,7 @@ class UniversalIKController:
             q_measured_driver=q_measured_driver,
             dt=step_dt,
             calibration=calibration,
+            check_collision=check_collision,
             **solver_kwargs,
         )
         return self._build_command(
@@ -1629,6 +1912,7 @@ class UniversalIKController:
         dt: float | None = None,
         calibration: CalibrationProfile | None = None,
         profile: str = "quintic",
+        check_collision: bool = True,
         **solver_kwargs: Any,
     ) -> ControlCommand:
         """Generate a dynamically feasible smooth joint trajectory from Cartesian waypoints."""
@@ -1649,6 +1933,63 @@ class UniversalIKController:
             q_curr = np.clip(q_ref, self.safety.lower_limits, self.safety.upper_limits)
         else:
             q_curr = self.safety.q.copy()
+
+        # Collision-aware trajectory planning via NaturalMotionPlanner (auto-detour + C2 minimum-jerk).
+        if check_collision and self.collision_model is not None:
+            planner = self.motion_planner
+            orig_cal = planner.calibration
+            planner.calibration = cal
+            eff_max_vel = np.minimum(self.safety.max_velocities, self.safety.max_steps / step_dt)
+            eff_max_acc = self.safety.max_accelerations
+            eff_max_jerk = (
+                self.safety.max_jerks if np.all(np.isfinite(self.safety.max_jerks)) else None
+            )
+            try:
+                plan = planner.plan_motion(
+                    q_curr,
+                    waypoints,
+                    dt=step_dt,
+                    check_collision=True,
+                    max_vel=eff_max_vel,
+                    max_acc=eff_max_acc,
+                    max_jerk=eff_max_jerk,
+                    **solver_kwargs,
+                )
+            finally:
+                planner.calibration = orig_cal
+
+            zeros = np.zeros(self.kinematics.nq, dtype=float)
+            last_ik = plan.ik_results[-1].ik_result if plan.ik_results else None
+            if not plan.success or not plan.points:
+                return self._build_command(
+                    mode=ControlMode.TRAJECTORY,
+                    success=False,
+                    q=q_curr,
+                    qd=zeros,
+                    dq=zeros,
+                    clamped=False,
+                    clamp_reasons=("collision_avoidance",),
+                    dt=step_dt,
+                    solve_time_s=time.perf_counter() - t0,
+                    message=plan.message,
+                    ik_result=last_ik,
+                )
+            q_final = plan.points[-1].q.copy()
+            self.safety.reset(q_final, zeros, zeros)
+            return self._build_command(
+                mode=ControlMode.TRAJECTORY,
+                success=True,
+                q=q_final,
+                qd=zeros,
+                dq=q_final - q_curr,
+                clamped=False,
+                clamp_reasons=(),
+                dt=step_dt,
+                solve_time_s=time.perf_counter() - t0,
+                message=plan.message,
+                trajectory=plan.points,
+                ik_result=last_ik,
+            )
 
         q_knots: list[np.ndarray] = [q_curr.copy()]
         last_ik: IKResult | None = None
@@ -1782,6 +2123,7 @@ class UniversalIKController:
         dt: float | None = None,
         calibration: CalibrationProfile | None = None,
         trajectory_profile: str = "quintic",
+        check_collision: bool = True,
         **solver_kwargs: Any,
     ) -> ControlCommand:
         """Execute one control cycle in the requested (or default) ControlMode."""
@@ -1795,6 +2137,7 @@ class UniversalIKController:
                 q_measured_driver=q_measured_driver,
                 dt=dt,
                 calibration=calibration,
+                check_collision=check_collision,
                 **solver_kwargs,
             )
         if active_mode == ControlMode.VELOCITY:
@@ -1805,6 +2148,7 @@ class UniversalIKController:
                 q_measured_driver=q_measured_driver,
                 dt=dt,
                 calibration=calibration,
+                check_collision=check_collision,
                 **solver_kwargs,
             )
         if active_mode == ControlMode.DELTA_POSITION:
@@ -1815,6 +2159,7 @@ class UniversalIKController:
                 q_measured_driver=q_measured_driver,
                 dt=dt,
                 calibration=calibration,
+                check_collision=check_collision,
                 **solver_kwargs,
             )
         if active_mode == ControlMode.TRAJECTORY:
@@ -1829,6 +2174,7 @@ class UniversalIKController:
                 dt=dt,
                 calibration=calibration,
                 profile=trajectory_profile,
+                check_collision=check_collision,
                 **solver_kwargs,
             )
         raise ValueError(f"Unsupported control mode: {active_mode}")

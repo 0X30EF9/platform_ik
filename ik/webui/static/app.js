@@ -8,6 +8,10 @@
     jointDeltas: {},
     eePoses: {},
     skeleton: null,
+    collisionEnabled: true,
+    obstacle: "none",
+    collision: null,
+    collisionGeometry: null,
     controlMode: "position",
     taskMode: "pose",
     velInputMode: "pose",
@@ -42,6 +46,8 @@
     loadPathBtn: document.getElementById("load-path-btn"),
     controlSelect: document.getElementById("control-select"),
     taskSelect: document.getElementById("task-select"),
+    collisionToggle: document.getElementById("collision-toggle"),
+    obstacleSelect: document.getElementById("obstacle-select"),
     metaDof: document.getElementById("meta-dof"),
     metaBase: document.getElementById("meta-base"),
     eeTabs: document.getElementById("ee-tabs"),
@@ -68,6 +74,7 @@
     inpWy: document.getElementById("inp-wy"),
     inpWz: document.getElementById("inp-wz"),
     solveBtn: document.getElementById("solve-btn"),
+    planBtn: document.getElementById("plan-btn"),
     runBtn: document.getElementById("run-btn"),
     randomBtn: document.getElementById("random-btn"),
     resetBtn: document.getElementById("reset-btn"),
@@ -87,6 +94,12 @@
     outOriErr: document.getElementById("out-ori-err"),
     outMargin: document.getElementById("out-margin"),
     outClamp: document.getElementById("out-clamp"),
+    outColStatus: document.getElementById("out-col-status"),
+    outClearance: document.getElementById("out-clearance"),
+    outDetour: document.getElementById("out-detour"),
+    outDur: document.getElementById("out-dur"),
+    outObstacle: document.getElementById("out-obstacle"),
+    outPair: document.getElementById("out-pair"),
     outMsg: document.getElementById("out-msg"),
     curX: document.getElementById("cur-x"),
     curY: document.getElementById("cur-y"),
@@ -197,6 +210,7 @@
 
     el.velInputToggle.classList.toggle("hidden", !isVel);
     el.dtRow.classList.toggle("hidden", !(isVel || isDelta));
+    el.planBtn.classList.toggle("hidden", isTraj);
     el.runBtn.classList.toggle("hidden", !(isVel || isDelta));
     el.trajSec.classList.toggle("hidden", !isTraj);
 
@@ -329,6 +343,79 @@
     el.outMsg.textContent = info.message || "";
   }
 
+  function updateCollisionControlsUI() {
+    el.collisionToggle.textContent = state.collisionEnabled ? "ON" : "OFF";
+    el.collisionToggle.dataset.enabled = state.collisionEnabled ? "true" : "false";
+    el.collisionToggle.classList.toggle("active", state.collisionEnabled);
+    el.obstacleSelect.value = state.obstacle || "none";
+    el.outObstacle.textContent = state.obstacle === "front_box" ? "box" : (state.obstacle || "none");
+  }
+
+  function updateCollisionReadout(motionMeta) {
+    const col = state.collision;
+    updateCollisionControlsUI();
+    el.outColStatus.classList.remove("status-hit", "status-off");
+    if (!col) {
+      el.outColStatus.textContent = state.collisionEnabled ? "-" : "OFF";
+      if (!state.collisionEnabled) el.outColStatus.classList.add("status-off");
+      el.outClearance.textContent = "-";
+      el.outPair.textContent = "-";
+      el.outPair.title = "";
+    } else {
+      if (col.in_collision) {
+        el.outColStatus.textContent = "HIT";
+        el.outColStatus.classList.add("status-hit");
+      } else if (!state.collisionEnabled) {
+        el.outColStatus.textContent = "OFF";
+        el.outColStatus.classList.add("status-off");
+      } else {
+        el.outColStatus.textContent = "CLEAR";
+      }
+      el.outClearance.textContent =
+        col.min_clearance_mm !== null && col.min_clearance_mm !== undefined
+          ? fmt(col.min_clearance_mm, 1) + " mm"
+          : "-";
+      const pairStr = col.worst_pair || "-";
+      el.outPair.textContent = pairStr;
+      el.outPair.title = pairStr;
+    }
+
+    if (motionMeta !== undefined) {
+      if (motionMeta === null) {
+        el.outDur.textContent = "-";
+        el.outDetour.textContent = "-";
+      } else {
+        el.outDur.textContent =
+          motionMeta.duration_s !== null && motionMeta.duration_s !== undefined
+            ? fmt(motionMeta.duration_s, 2) + " s"
+            : "-";
+        if (motionMeta.detour_used === true) {
+          el.outDetour.textContent = "YES";
+        } else if (motionMeta.detour_used === false) {
+          el.outDetour.textContent = "NO";
+        } else {
+          el.outDetour.textContent = "-";
+        }
+      }
+    }
+  }
+
+  function applyCollisionFromResponse(res, motionMeta) {
+    if (typeof res.collision_enabled === "boolean") {
+      state.collisionEnabled = res.collision_enabled;
+    }
+    if (typeof res.obstacle === "string") {
+      state.obstacle = res.obstacle;
+    }
+    if ("collision" in res) {
+      state.collision = res.collision;
+    }
+    if ("collision_geometry" in res) {
+      state.collisionGeometry = res.collision_geometry;
+    }
+    updateCollisionReadout(motionMeta);
+  }
+
   function buildJointSliders() {
     el.jointsList.innerHTML = "";
     if (!state.robot) return;
@@ -441,6 +528,7 @@
       state.skeleton = res.skeleton;
       state.jointVelocities = {};
       state.jointDeltas = {};
+      applyCollisionFromResponse(res);
       updateCurrentEeReadout();
       el.outMargin.textContent = fmt(res.limit_margin, 3);
       render3D();
@@ -495,6 +583,7 @@
   function resetTrajScrubber() {
     stopTrajPlayback();
     state.trajIdx = 0;
+    el.trajPlayBtn.disabled = true;
     el.trajScrubber.min = "0";
     el.trajScrubber.max = "0";
     el.trajScrubber.value = "0";
@@ -511,10 +600,17 @@
     state.q = pt.q.slice();
     state.eePoses = pt.ee_poses;
     state.skeleton = pt.skeleton;
+    if ("collision" in pt) {
+      state.collision = pt.collision;
+    }
+    if ("collision_geometry" in pt) {
+      state.collisionGeometry = pt.collision_geometry;
+    }
     el.trajScrubber.value = String(clamped);
     el.trajTime.textContent = fmt(pt.time_s, 2) + " / " + fmt(state.trajectory.duration_s, 2) + " s";
     updateJointValuesUI();
     updateCurrentEeReadout();
+    updateCollisionReadout();
     render3D();
   }
 
@@ -525,7 +621,7 @@
       state.trajIdx = 0;
     }
     state.trajPlaying = true;
-    el.trajPlayBtn.textContent = "Stop";
+    el.trajPlayBtn.textContent = "Pause";
     const startSimT = pts[state.trajIdx].time_s;
     const startWall = performance.now();
 
@@ -574,6 +670,7 @@
     buildJointSliders();
     renderWaypointsList();
     updateCurrentEeReadout();
+    applyCollisionFromResponse(data, null);
     setReadout({
       status: "-",
       ms: null,
@@ -595,8 +692,30 @@
     stopContinuous();
     stopTrajPlayback();
     try {
-      const data = await apiPost("/api/load", params);
+      const req = Object.assign(
+        { collision_enabled: state.collisionEnabled, obstacle: state.obstacle },
+        params || {}
+      );
+      const data = await apiPost("/api/load", req);
       applyLoadedState(data, true);
+    } catch (err) {
+      setReadout({ status: "FAIL", message: err.message });
+    }
+  }
+
+  async function updateCollisionSettings(enabled, obstacle) {
+    stopContinuous();
+    stopTrajPlayback();
+    state.collisionEnabled = Boolean(enabled);
+    state.obstacle = obstacle || "none";
+    updateCollisionControlsUI();
+    try {
+      const res = await apiPost("/api/collision", {
+        collision_enabled: state.collisionEnabled,
+        obstacle: state.obstacle,
+      });
+      applyCollisionFromResponse(res);
+      render3D();
     } catch (err) {
       setReadout({ status: "FAIL", message: err.message });
     }
@@ -616,6 +735,8 @@
       task_mode: state.taskMode,
       q: state.q,
       dt: parseFloat(el.inpDt.value) || 0.02,
+      collision_enabled: state.collisionEnabled,
+      obstacle: state.obstacle,
     };
 
     if (m === "velocity" && state.velInputMode === "twist") {
@@ -633,6 +754,7 @@
 
     updateJointValuesUI();
     updateCurrentEeReadout();
+    applyCollisionFromResponse(res, null);
     setReadout({
       status: res.status,
       ms: res.solve_time_ms,
@@ -646,6 +768,56 @@
     });
     render3D();
     return res;
+  }
+
+  async function doPlanMotion() {
+    readInputsIntoActiveTarget();
+    stopContinuous();
+    stopTrajPlayback();
+    const dt = parseFloat(el.trajDt.value) || 0.02;
+    try {
+      const res = await apiPost("/api/plan_motion", {
+        targets: state.targets,
+        q: state.q,
+        dt: dt,
+        task_mode: state.taskMode,
+        collision_enabled: state.collisionEnabled,
+        obstacle: state.obstacle,
+      });
+
+      setReadout({
+        status: res.status,
+        ms: res.solve_ms !== undefined ? res.solve_ms : res.solve_time_ms,
+        iters: res.num_points,
+        posErrMm: res.pos_err_mm,
+        oriErrDeg: res.ori_err_deg,
+        margin: res.limit_margin,
+        clamped: false,
+        message: res.message,
+      });
+      applyCollisionFromResponse(res, {
+        duration_s: res.duration_s,
+        detour_used: res.detour_used,
+      });
+
+      if (res.success && res.points && res.points.length) {
+        state.trajectory = res;
+        el.trajPlayBtn.disabled = res.points.length < 2;
+        el.trajScrubber.min = "0";
+        el.trajScrubber.max = String(res.points.length - 1);
+        el.trajScrubber.disabled = false;
+        applyTrajectoryFrame(0);
+        if (res.points.length >= 2) {
+          startTrajPlayback();
+        }
+      } else {
+        state.trajectory = null;
+        resetTrajScrubber();
+        render3D();
+      }
+    } catch (err) {
+      setReadout({ status: "FAIL", message: err.message });
+    }
   }
 
   async function doRunContinuous() {
@@ -692,6 +864,8 @@
         dt: dt,
         profile: profile,
         task_mode: state.taskMode,
+        collision_enabled: state.collisionEnabled,
+        obstacle: state.obstacle,
       });
 
       setReadout({
@@ -704,9 +878,14 @@
         clamped: false,
         message: res.message,
       });
+      applyCollisionFromResponse(res, {
+        duration_s: res.duration_s,
+        detour_used: res.detour_used,
+      });
 
       if (res.success && res.points && res.points.length) {
         state.trajectory = res;
+        el.trajPlayBtn.disabled = res.points.length < 2;
         el.trajScrubber.min = "0";
         el.trajScrubber.max = String(res.points.length - 1);
         el.trajScrubber.disabled = false;
@@ -757,6 +936,7 @@
       populateTargetInputs();
       updateJointValuesUI();
       updateCurrentEeReadout();
+      applyCollisionFromResponse(res, null);
       setReadout({
         status: "-",
         ms: null,
@@ -838,7 +1018,7 @@
     const cx = w * 0.5;
     const cy = h * 0.5;
 
-    return function project(p) {
+    const project = function project(p) {
       const dx = p[0] - basis.eye[0];
       const dy = p[1] - basis.eye[1];
       const dz = p[2] - basis.eye[2];
@@ -849,6 +1029,266 @@
       const s = focal / z;
       return { x: cx + x * s, y: cy - y * s, z: z };
     };
+    project.basis = basis;
+    project.focal = focal;
+    return project;
+  }
+
+  function vecCross(a, b) {
+    return [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+  }
+
+  function vecNorm(a) {
+    return Math.hypot(a[0], a[1], a[2]);
+  }
+
+  function vecNormalize(a) {
+    const n = vecNorm(a);
+    if (n < 1e-9) return [0, 0, 1];
+    return [a[0] / n, a[1] / n, a[2] / n];
+  }
+
+  function orthoBasis(axis) {
+    const ref = Math.abs(axis[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const u = vecNormalize(vecCross(axis, ref));
+    const v = vecNormalize(vecCross(axis, u));
+    return { u, v };
+  }
+
+  function drawRing3D(proj, center, u, v, radius, segs, color, width, dash) {
+    const pts = [];
+    for (let i = 0; i <= segs; i++) {
+      const ang = (i / segs) * Math.PI * 2;
+      const ca = Math.cos(ang) * radius;
+      const sa = Math.sin(ang) * radius;
+      const pt = proj([
+        center[0] + ca * u[0] + sa * v[0],
+        center[1] + ca * u[1] + sa * v[1],
+        center[2] + ca * u[2] + sa * v[2],
+      ]);
+      if (!pt) return;
+      pts.push(pt);
+    }
+    ctx.beginPath();
+    ctx.setLineDash(dash || []);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i].x, pts[i].y);
+    }
+    ctx.stroke();
+  }
+
+  function drawSphere3D(proj, sph) {
+    const c = sph.center;
+    const r = sph.radius || 0;
+    if (!c || r <= 1e-5) return;
+    const pc = proj(c);
+    if (!pc) return;
+    const rPx = (r * proj.focal) / pc.z;
+    if (rPx < 0.8) return;
+    const isObs = Boolean(sph.is_obstacle);
+    const isTorso = sph.category === "torso";
+    const fillAlpha = isTorso ? 0.20 : 0.14;
+    const strokeCol = isObs ? "#5c636a" : (isTorso ? "#7b848e" : "#9aa3ad");
+    const dash = isObs ? [4, 3] : [];
+
+    ctx.beginPath();
+    ctx.setLineDash(dash);
+    ctx.arc(pc.x, pc.y, rPx, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(154, 163, 173, " + fillAlpha + ")";
+    ctx.fill();
+    ctx.strokeStyle = strokeCol;
+    ctx.lineWidth = isObs ? 1.15 : 0.9;
+    ctx.stroke();
+
+    drawRing3D(proj, c, [1, 0, 0], [0, 1, 0], r, 16, strokeCol, 0.7, dash);
+    drawRing3D(proj, c, [1, 0, 0], [0, 0, 1], r, 16, strokeCol, 0.7, dash);
+  }
+
+  function drawCapsule3D(proj, cap) {
+    const p0 = cap.p0;
+    const p1 = cap.p1;
+    const r = cap.radius || 0;
+    if (!p0 || !p1 || r <= 1e-5) return;
+    const d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+    const L = vecNorm(d);
+    if (L < 1e-5) {
+      drawSphere3D(proj, {
+        center: p0,
+        radius: r,
+        category: cap.category,
+        is_obstacle: cap.is_obstacle,
+      });
+      return;
+    }
+
+    const ax = [d[0] / L, d[1] / L, d[2] / L];
+    const { u, v } = orthoBasis(ax);
+    const mid = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])];
+    const eye = proj.basis.eye;
+    const viewDir = vecNormalize([eye[0] - mid[0], eye[1] - mid[1], eye[2] - mid[2]]);
+    const sideRaw = vecCross(ax, viewDir);
+    const side = vecNorm(sideRaw) < 1e-4 ? u : vecNormalize(sideRaw);
+
+    const isObs = Boolean(cap.is_obstacle);
+    const isTorso = cap.category === "torso";
+    const fillAlpha = isTorso ? 0.20 : 0.14;
+    const strokeCol = isObs ? "#5c636a" : (isTorso ? "#7b848e" : "#9aa3ad");
+    const dash = isObs ? [4, 3] : [];
+
+    const poly = [];
+    const capSteps = 8;
+    for (let k = 0; k <= capSteps; k++) {
+      const ang = (k / capSteps) * Math.PI;
+      const cs = -Math.cos(ang) * r;
+      const sn = -Math.sin(ang) * r;
+      const pt = proj([
+        p0[0] + cs * side[0] + sn * ax[0],
+        p0[1] + cs * side[1] + sn * ax[1],
+        p0[2] + cs * side[2] + sn * ax[2],
+      ]);
+      if (!pt) return;
+      poly.push(pt);
+    }
+    for (let k = 0; k <= capSteps; k++) {
+      const ang = (k / capSteps) * Math.PI;
+      const cs = Math.cos(ang) * r;
+      const sn = Math.sin(ang) * r;
+      const pt = proj([
+        p1[0] + cs * side[0] + sn * ax[0],
+        p1[1] + cs * side[1] + sn * ax[1],
+        p1[2] + cs * side[2] + sn * ax[2],
+      ]);
+      if (!pt) return;
+      poly.push(pt);
+    }
+
+    ctx.beginPath();
+    ctx.setLineDash(dash);
+    ctx.moveTo(poly[0].x, poly[0].y);
+    for (let i = 1; i < poly.length; i++) {
+      ctx.lineTo(poly[i].x, poly[i].y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(154, 163, 173, " + fillAlpha + ")";
+    ctx.fill();
+    ctx.strokeStyle = strokeCol;
+    ctx.lineWidth = isTorso ? 1.15 : 0.9;
+    ctx.stroke();
+
+    drawRing3D(proj, p0, u, v, r, 14, strokeCol, 0.7, dash);
+    drawRing3D(proj, p1, u, v, r, 14, strokeCol, 0.7, dash);
+  }
+
+  function drawBox3D(proj, box) {
+    const c = box.center;
+    const he = box.half_extents;
+    if (!c || !he) return;
+    const rot = box.rotation || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const signs = [
+      [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+      [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
+    ];
+    const localCorners = signs.map((s) => {
+      const lx = s[0] * he[0];
+      const ly = s[1] * he[1];
+      const lz = s[2] * he[2];
+      return [
+        c[0] + rot[0][0] * lx + rot[0][1] * ly + rot[0][2] * lz,
+        c[1] + rot[1][0] * lx + rot[1][1] * ly + rot[1][2] * lz,
+        c[2] + rot[2][0] * lx + rot[2][1] * ly + rot[2][2] * lz,
+      ];
+    });
+    const pCorners = localCorners.map((pt) => proj(pt));
+    const isObs = Boolean(box.is_obstacle);
+    const strokeCol = isObs ? "#5c636a" : "#7b848e";
+    const dash = isObs ? [5, 3] : [];
+
+    if (pCorners.every((pt) => pt !== null)) {
+      const faces = [
+        [0, 1, 2, 3], [4, 5, 6, 7],
+        [0, 1, 5, 4], [2, 3, 7, 6],
+        [1, 2, 6, 5], [3, 0, 4, 7],
+      ];
+      ctx.fillStyle = "rgba(154, 163, 173, 0.09)";
+      for (const f of faces) {
+        ctx.beginPath();
+        ctx.moveTo(pCorners[f[0]].x, pCorners[f[0]].y);
+        ctx.lineTo(pCorners[f[1]].x, pCorners[f[1]].y);
+        ctx.lineTo(pCorners[f[2]].x, pCorners[f[2]].y);
+        ctx.lineTo(pCorners[f[3]].x, pCorners[f[3]].y);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    const edges = (box.corners && box.corners.length === 8 && box.edges && box.edges.length)
+      ? { pts: box.corners, list: box.edges }
+      : {
+          pts: localCorners,
+          list: [
+            [0, 1], [1, 2], [2, 3], [3, 0],
+            [4, 5], [5, 6], [6, 7], [7, 4],
+            [0, 4], [1, 5], [2, 6], [3, 7],
+          ],
+        };
+    for (const e of edges.list) {
+      drawLine3D(proj, edges.pts[e[0]], edges.pts[e[1]], strokeCol, isObs ? 1.25 : 0.95, dash);
+    }
+
+    if (isObs && pCorners[6]) {
+      ctx.fillStyle = "#5c636a";
+      ctx.font = "10px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText("OBS", pCorners[6].x + 4, pCorners[6].y - 3);
+    }
+  }
+
+  function drawCollisionGeometry3D(proj) {
+    const geom = state.collisionGeometry;
+    if (!geom) return;
+    const capsules = geom.capsules || [];
+    for (const cap of capsules) {
+      drawCapsule3D(proj, cap);
+    }
+    const spheres = geom.spheres || [];
+    for (const sph of spheres) {
+      drawSphere3D(proj, sph);
+    }
+    const boxes = geom.boxes || [];
+    for (const box of boxes) {
+      drawBox3D(proj, box);
+    }
+  }
+
+  function drawWitnessConnector3D(proj) {
+    const col = state.collision;
+    if (!col || !col.witness_a || !col.witness_b) return;
+    if (col.min_clearance_mm === null || col.min_clearance_mm === undefined) return;
+    if (col.min_clearance_mm >= 40.0) return;
+
+    const color = col.in_collision ? "#a83838" : "#5c636a";
+    drawLine3D(proj, col.witness_a, col.witness_b, color, 1.25, [3, 2]);
+
+    const pa = proj(col.witness_a);
+    const pb = proj(col.witness_b);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.25;
+    if (pa) ctx.strokeRect(pa.x - 2.5, pa.y - 2.5, 5, 5);
+    if (pb) ctx.strokeRect(pb.x - 2.5, pb.y - 2.5, 5, 5);
+    if (pa && pb) {
+      const mx = 0.5 * (pa.x + pb.x);
+      const my = 0.5 * (pa.y + pb.y);
+      ctx.fillStyle = color;
+      ctx.font = "10px ui-monospace, Menlo, Consolas, monospace";
+      ctx.fillText(fmt(col.min_clearance_mm, 1) + "mm", mx + 5, my - 4);
+    }
   }
 
   function drawLine3D(proj, a, b, color, width, dash) {
@@ -934,6 +1374,9 @@
 
     // 2. Base axes
     drawTriad(proj, [0, 0, 0], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 0.16, false, "BASE");
+
+    // 2b. Collision capsules, spheres, and workspace obstacles
+    drawCollisionGeometry3D(proj);
 
     // 3. Trajectory paths and waypoints
     if (state.trajectory && state.trajectory.ee_paths) {
@@ -1030,6 +1473,9 @@
         drawTriad(proj, pos, rot, 0.10, true, label);
       }
     }
+
+    // 8. Closest witness-point connector when clearance < 40 mm
+    drawWitnessConnector3D(proj);
 
     ctx.setLineDash([]);
   }
@@ -1135,6 +1581,14 @@
     state.taskMode = el.taskSelect.value;
   });
 
+  el.collisionToggle.addEventListener("click", () => {
+    updateCollisionSettings(!state.collisionEnabled, state.obstacle);
+  });
+
+  el.obstacleSelect.addEventListener("change", () => {
+    updateCollisionSettings(state.collisionEnabled, el.obstacleSelect.value);
+  });
+
   el.velModePose.addEventListener("click", () => {
     state.velInputMode = "pose";
     el.velModePose.classList.add("active");
@@ -1184,6 +1638,10 @@
   el.solveBtn.addEventListener("click", () => {
     stopContinuous();
     doSolveOnce().catch((err) => setReadout({ status: "FAIL", message: err.message }));
+  });
+
+  el.planBtn.addEventListener("click", () => {
+    doPlanMotion();
   });
 
   el.runBtn.addEventListener("click", () => {

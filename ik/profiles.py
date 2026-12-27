@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -16,6 +16,10 @@ from .config import EndEffectorConfig, LineTrackingConfig, PositionIKConfig, Rob
 from .control import ControlMode, RobotControlSpec, UniversalIKController
 from .kinematics import RobotKinematics
 from .types import Pose
+
+if TYPE_CHECKING:
+    from .collision import CollisionModel
+    from .motion import NaturalMotionConfig
 
 
 PROFILE_SCHEMA_VERSION = 1
@@ -138,12 +142,30 @@ class RobotProfile:
         object.__setattr__(self, "task_modes", resolved_modes)
         object.__setattr__(self, "metadata", dict(self.metadata))
 
+    def build_collision_model(
+        self,
+        *,
+        kinematics: RobotKinematics | None = None,
+        **kwargs: Any,
+    ) -> CollisionModel:
+        """Build a CollisionModel for this profile's URDF and kinematics."""
+        from .collision import CollisionModel
+
+        kin = kinematics or RobotKinematics(self.robot_config, strict_urdf_check=False)
+        return CollisionModel.from_kinematics(
+            kin,
+            urdf_path=self.robot_config.urdf_path,
+            **kwargs,
+        )
+
     def create_controller(
         self,
         *,
         calibration: CalibrationProfile | None = None,
         kinematics: RobotKinematics | None = None,
         line_config: LineTrackingConfig | None = None,
+        collision_model: CollisionModel | None = None,
+        motion_config: NaturalMotionConfig | None = None,
     ) -> UniversalIKController:
         """Instantiate a ready-to-run UniversalIKController from this profile."""
         return UniversalIKController(
@@ -154,6 +176,8 @@ class RobotProfile:
             control_spec=self.control_spec,
             calibration=calibration,
             kinematics=kinematics,
+            collision_model=collision_model,
+            motion_config=motion_config,
         )
 
     def to_dict(self, *, base_dir: Path | None = None) -> dict[str, Any]:
