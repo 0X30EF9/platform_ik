@@ -108,6 +108,63 @@ class GeneralPositionIK:
     ) -> dict[str, Pose]:
         return self.kinematics.forward_kinematics(q, ee_names=ee_names)
 
+    def solve_calibrated(
+        self,
+        targets: Mapping[str, Any],
+        calibration: Any,
+        *,
+        q_init: Sequence[float] | np.ndarray | Mapping[str, float] | None = None,
+        **kwargs: Any,
+    ) -> IKResult:
+        """Solve position IK for physical targets using a verified CalibrationProfile.
+
+        ``q_init`` is interpreted as raw encoder measurements, and the returned
+        ``IKResult.q`` / ``joint_positions`` are motor commands compensated for
+        both joint zero-offsets and 6D rigid tool mount offsets.
+        """
+        if calibration.config_fingerprint != self.kinematics.config_fingerprint():
+            raise ValueError("CalibrationProfile config_fingerprint does not match this RobotKinematics")
+        target_poses = self._normalize_targets(targets)
+        comp_targets = calibration.compensate_targets(target_poses)
+        if q_init is None:
+            q_init_actual = None
+        else:
+            q_meas = (
+                self.kinematics.q_from_dict(q_init)
+                if isinstance(q_init, Mapping)
+                else np.asarray(q_init, dtype=float)
+            )
+            q_init_actual = calibration.measured_to_actual_q(q_meas, self.kinematics)
+        raw = self.solve(comp_targets, q_init=q_init_actual, **kwargs)
+        q_cmd = calibration.actual_to_command_q(raw.q, self.kinematics)
+        candidates = tuple(
+            IKCandidate(
+                q=calibration.actual_to_command_q(c.q, self.kinematics),
+                joint_positions=self.kinematics.q_to_dict(
+                    calibration.actual_to_command_q(c.q, self.kinematics)
+                ),
+                position_errors=dict(c.position_errors),
+                orientation_errors=dict(c.orientation_errors),
+                min_limit_margin=c.min_limit_margin,
+                max_joint_delta=c.max_joint_delta,
+            )
+            for c in raw.candidates
+        )
+        result = IKResult(
+            success=raw.success,
+            q=q_cmd,
+            joint_positions=self.kinematics.q_to_dict(q_cmd),
+            position_errors=dict(raw.position_errors),
+            orientation_errors=dict(raw.orientation_errors),
+            iterations=raw.iterations,
+            solve_time_s=raw.solve_time_s,
+            message=raw.message,
+            min_limit_margin=raw.min_limit_margin,
+            candidates=candidates,
+        )
+        self.last_result = result
+        return result
+
     def get_ee_q(self, q: Sequence[float] | np.ndarray, ee_name: str) -> np.ndarray:
         return self.kinematics.get_ee_q(q, ee_name)
 

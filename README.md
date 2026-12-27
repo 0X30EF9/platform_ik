@@ -44,5 +44,6 @@ print(step.success, step.scale)
 
 - `GeneralPositionIK` 默认使用 LM。冗余机构可开启 `diversity=True` 获取候选，并通过 `validator` 做额外约束校验。可选 CasADi 离线导出命令需要显式传入 `python -m ik.gen_so --config robot.json`。
 - `GeneralVelocityIK` 支持独立链和共享腰部链、限位 QP 与直线跟踪。测试覆盖合成六轴、冗余七轴和腰部耦合双臂。
+- `ik.calibration` 提供面向真实相机的 6D 运动学自标定（`ArucoTracker` + `KinematicCalibrator` + `CalibrationProfile`）与 `GeneralPositionIK.solve_calibrated(...)`，自动固定末端共线关节零偏避免秩亏、使用多高度参考标记检测相机漂移，并对冻结文件做 SHA-256 与 URDF 指纹校验。安装可选视觉依赖：`pip install ".[vision]"`；生成可打印标定板：`python -m ik.calibration generate-markers --ids 1 10 11 12 --out markers`。
 - 数值求解通过仅表示满足请求的运动学约束。碰撞、执行时序、传感器标定和设备限幅由调用层检查。本分支没有设备通信入口。
 - 分支维护规则见 [AGENTS.md](AGENTS.md)。

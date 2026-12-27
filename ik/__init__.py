@@ -1,5 +1,19 @@
 """Platform IK: general-purpose position and differential inverse kinematics."""
 
+from .calibration import (
+    ArmCalibration,
+    ArucoMarkerMount,
+    ArucoTracker,
+    CalibrationBounds,
+    CalibrationProfile,
+    CalibrationResult,
+    CameraModel,
+    IdentifiabilityReport,
+    KinematicCalibrator,
+    MarkerObservation,
+    ReferenceCheckResult,
+    check_camera_reference_markers,
+)
 from .config import (
     EndEffectorConfig,
     LineTrackingConfig,
@@ -26,14 +40,25 @@ from .types import (
 from .velocity_ik import GeneralVelocityIK
 
 __all__ = [
+    "ArmCalibration",
+    "ArucoMarkerMount",
+    "ArucoTracker",
+    "CalibrationBounds",
+    "CalibrationProfile",
+    "CalibrationResult",
+    "CameraModel",
     "EndEffectorConfig",
     "GeneralPositionIK",
     "GeneralVelocityIK",
     "IKCandidate",
     "IKResult",
+    "IdentifiabilityReport",
+    "KinematicCalibrator",
     "LineTrackingConfig",
+    "MarkerObservation",
     "Pose",
     "PositionIKConfig",
+    "ReferenceCheckResult",
     "RobotConfig",
     "RobotKinematics",
     "StraightLine",
@@ -41,6 +66,7 @@ __all__ = [
     "Vector",
     "VelocityIKConfig",
     "VelocityResult",
+    "check_camera_reference_markers",
     "euler_to_homomat",
     "euler_to_quaternion",
     "normalize_quaternion",
