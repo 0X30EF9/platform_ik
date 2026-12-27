@@ -165,14 +165,45 @@ class RobotKinematics:
         )
         self.continuous_mask = np.zeros(self.nq, dtype=bool)
         self.revolute_mask = np.zeros(self.nq, dtype=bool)
+        self.prismatic_mask = np.zeros(self.nq, dtype=bool)
+        self.joint_types: dict[str, str] = {}
         for name, jid in self.joint_ids.items():
             joint = self.model.joints[jid]
-            self.continuous_mask[joint.idx_q] = name in continuous_names
-            self.revolute_mask[joint.idx_q] = joint.shortname().startswith("JointModelR")
+            is_cont = name in continuous_names
+            short = joint.shortname()
+            is_rev = short.startswith("JointModelR")
+            is_pris = short.startswith("JointModelP")
+            self.continuous_mask[joint.idx_q] = is_cont
+            self.revolute_mask[joint.idx_q] = is_rev
+            self.prismatic_mask[joint.idx_q] = is_pris
+            self.joint_types[name] = (
+                "continuous"
+                if is_cont
+                else ("revolute" if is_rev else ("prismatic" if is_pris else short))
+            )
+        self.is_mixed_chain: bool = bool(
+            np.any(self.prismatic_mask) and np.any(self.revolute_mask)
+        )
 
         # Resolve base frame on reduced model.
         self.base_frame_id = self._resolve_frame_id(self.model, config.base_frame)
         self._base_is_moving = int(self.model.frames[self.base_frame_id].parentJoint) != 0
+        if not self._base_is_moving:
+            base_pl = self.model.frames[self.base_frame_id].placement
+            self._base_is_identity_rot = bool(
+                np.allclose(base_pl.rotation, np.eye(3), atol=1e-15)
+            )
+            self._base_is_identity_pose = bool(
+                self._base_is_identity_rot
+                and np.allclose(base_pl.translation, 0.0, atol=1e-15)
+            )
+            self._static_base_inv: pin.SE3 | None = (
+                None if self._base_is_identity_pose else base_pl.inverse()
+            )
+        else:
+            self._base_is_identity_rot = False
+            self._base_is_identity_pose = False
+            self._static_base_inv = None
 
         # Resolve or register end-effector frames on reduced model.
         self.ee_frame_ids: dict[str, int] = {}
@@ -421,7 +452,13 @@ class RobotKinematics:
 
         cols = self.ee_v_indices[ee_name] if v_indices is None else v_indices
         return rel_pose, self._relative_jacobian(
-            self.model, data, self.base_frame_id, ee_id, cols, base_is_moving=self._base_is_moving
+            self.model,
+            data,
+            self.base_frame_id,
+            ee_id,
+            cols,
+            base_is_moving=self._base_is_moving,
+            base_is_identity_rot=self._base_is_identity_rot,
         )
 
     @staticmethod
@@ -434,9 +471,12 @@ class RobotKinematics:
         *,
         base_is_moving: bool,
         tool_axes: bool = False,
+        base_is_identity_rot: bool = False,
     ) -> np.ndarray:
         """Relative twist at the TCP origin, with joint Jacobians and frames up to date."""
         jac_ee = pin.getFrameJacobian(model, data, ee_id, pin.LOCAL_WORLD_ALIGNED).reshape(6, -1)
+        if not base_is_moving and not tool_axes and base_is_identity_rot:
+            return jac_ee[:, cols].copy()
         linear, angular = jac_ee[:3, cols], jac_ee[3:, cols]
         if base_is_moving:
             jac_base = pin.getFrameJacobian(
@@ -464,6 +504,8 @@ class RobotKinematics:
             hasher.update(
                 f"|ee={ee.name}:{ee.frame_name}:{ee.parent_joint}:{self.ee_joint_names[ee.name]}".encode("utf-8")
             )
+            if ee.task_mode != "pose" or ee.task_weights is not None:
+                hasher.update(f"|task={ee.task_mode}:{ee.task_weights}".encode("utf-8"))
             if ee.tool_offset is not None:
                 hasher.update(ee.tool_offset.to_matrix().tobytes())
         for name, values in sorted(self._locked_joint_positions.items()):

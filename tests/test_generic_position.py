@@ -734,3 +734,284 @@ class IndependentArmTests(unittest.TestCase):
             )
         self.assertFalse(ok)
         self.assertEqual(iters, 8)
+
+
+def _write_scara_4dof_urdf(path: Path) -> None:
+    path.write_text(
+        """<?xml version="1.0"?>
+<robot name="scara_4dof">
+  <link name="world"/><link name="base_link"/>
+  <link name="l1"/><link name="l2"/><link name="l3"/><link name="tcp"/>
+  <joint name="world_fixed" type="fixed">
+    <parent link="world"/><child link="base_link"/>
+  </joint>
+  <joint name="j1" type="revolute">
+    <parent link="base_link"/><child link="l1"/>
+    <origin xyz="0 0 0.2"/><axis xyz="0 0 1"/>
+    <limit lower="-2.8" upper="2.8" effort="30" velocity="3.0"/>
+  </joint>
+  <joint name="j2" type="revolute">
+    <parent link="l1"/><child link="l2"/>
+    <origin xyz="0.35 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2.6" upper="2.6" effort="20" velocity="3.0"/>
+  </joint>
+  <joint name="j3_z" type="prismatic">
+    <parent link="l2"/><child link="l3"/>
+    <origin xyz="0.25 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-0.25" upper="0.25" effort="20" velocity="1.0"/>
+  </joint>
+  <joint name="j4_yaw" type="revolute">
+    <parent link="l3"/><child link="tcp"/>
+    <origin xyz="0 0 -0.05"/><axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="10" velocity="4.0"/>
+  </joint>
+</robot>""",
+        encoding="utf-8",
+    )
+
+
+def _write_arm_5dof_urdf(path: Path) -> None:
+    path.write_text(
+        """<?xml version="1.0"?>
+<robot name="arm_5dof">
+  <link name="base_link"/>
+  <link name="l1"/><link name="l2"/><link name="l3"/><link name="l4"/><link name="tcp"/>
+  <joint name="j1" type="revolute">
+    <parent link="base_link"/><child link="l1"/>
+    <origin xyz="0 0 0.15"/><axis xyz="0 0 1"/>
+    <limit lower="-3.1" upper="3.1" effort="40" velocity="3.0"/>
+  </joint>
+  <joint name="j2" type="revolute">
+    <parent link="l1"/><child link="l2"/>
+    <origin xyz="0 0 0.1"/><axis xyz="0 1 0"/>
+    <limit lower="-2.2" upper="2.2" effort="40" velocity="3.0"/>
+  </joint>
+  <joint name="j3" type="revolute">
+    <parent link="l2"/><child link="l3"/>
+    <origin xyz="0 0 0.35"/><axis xyz="0 1 0"/>
+    <limit lower="-2.4" upper="2.4" effort="30" velocity="3.0"/>
+  </joint>
+  <joint name="j4" type="revolute">
+    <parent link="l3"/><child link="l4"/>
+    <origin xyz="0.30 0 0"/><axis xyz="1 0 0"/>
+    <limit lower="-2.8" upper="2.8" effort="20" velocity="3.5"/>
+  </joint>
+  <joint name="j5" type="revolute">
+    <parent link="l4"/><child link="tcp"/>
+    <origin xyz="0.08 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-2.2" upper="2.2" effort="15" velocity="4.0"/>
+  </joint>
+</robot>""",
+        encoding="utf-8",
+    )
+
+
+def _write_mobile_rail_arm_urdf(path: Path) -> None:
+    path.write_text(
+        """<?xml version="1.0"?>
+<robot name="mobile_rail_arm">
+  <link name="base_link"/><link name="rail_x"/><link name="lift_z"/>
+  <link name="l1"/><link name="l2"/><link name="l3"/><link name="l4"/><link name="l5"/><link name="tcp"/>
+  <joint name="rail_x" type="prismatic">
+    <parent link="base_link"/><child link="rail_x"/>
+    <axis xyz="1 0 0"/><limit lower="-1.5" upper="1.5" effort="100" velocity="1.0"/>
+  </joint>
+  <joint name="lift_z" type="prismatic">
+    <parent link="rail_x"/><child link="lift_z"/>
+    <origin xyz="0 0 0.3"/><axis xyz="0 0 1"/>
+    <limit lower="-0.4" upper="0.8" effort="100" velocity="0.6"/>
+  </joint>
+  <joint name="j1" type="revolute">
+    <parent link="lift_z"/><child link="l1"/>
+    <origin xyz="0 0 0.1"/><axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="40" velocity="3.0"/>
+  </joint>
+  <joint name="j2" type="revolute">
+    <parent link="l1"/><child link="l2"/>
+    <origin xyz="0 0 0.1"/><axis xyz="0 1 0"/>
+    <limit lower="-2.4" upper="2.4" effort="40" velocity="3.0"/>
+  </joint>
+  <joint name="j3" type="revolute">
+    <parent link="l2"/><child link="l3"/>
+    <origin xyz="0 0 0.35"/><axis xyz="0 1 0"/>
+    <limit lower="-2.4" upper="2.4" effort="30" velocity="3.0"/>
+  </joint>
+  <joint name="j4" type="revolute">
+    <parent link="l3"/><child link="l4"/>
+    <origin xyz="0.30 0 0"/><axis xyz="1 0 0"/>
+    <limit lower="-3.14" upper="3.14" effort="20" velocity="3.5"/>
+  </joint>
+  <joint name="j5" type="revolute">
+    <parent link="l4"/><child link="l5"/>
+    <origin xyz="0.08 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-2.2" upper="2.2" effort="20" velocity="3.5"/>
+  </joint>
+  <joint name="j6" type="revolute">
+    <parent link="l5"/><child link="tcp"/>
+    <origin xyz="0.06 0 0"/><axis xyz="1 0 0"/>
+    <limit lower="-3.14" upper="3.14" effort="15" velocity="4.0"/>
+  </joint>
+</robot>""",
+        encoding="utf-8",
+    )
+
+
+class MorphologyAndTaskMaskTests(unittest.TestCase):
+    def test_from_urdf_auto_discovery_and_joint_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            scara_path = tmp_dir / "scara.urdf"
+            arm5_path = tmp_dir / "arm5.urdf"
+            rail_path = tmp_dir / "rail.urdf"
+            _write_scara_4dof_urdf(scara_path)
+            _write_arm_5dof_urdf(arm5_path)
+            _write_mobile_rail_arm_urdf(rail_path)
+
+            cfg_scara = RobotConfig.from_urdf(scara_path, auto_task_mode=True)
+            self.assertEqual(cfg_scara.base_frame, "base_link")
+            self.assertEqual(len(cfg_scara.end_effectors), 1)
+            self.assertEqual(cfg_scara.end_effectors[0].frame_name, "tcp")
+            self.assertEqual(cfg_scara.end_effectors[0].task_mode, "position_yaw")
+
+            kin_scara = RobotKinematics(cfg_scara)
+            self.assertTrue(kin_scara.is_mixed_chain)
+            self.assertEqual(
+                kin_scara.joint_types,
+                {"j1": "revolute", "j2": "revolute", "j3_z": "prismatic", "j4_yaw": "revolute"},
+            )
+            np.testing.assert_array_equal(kin_scara.prismatic_mask, [False, False, True, False])
+
+            cfg_arm5 = RobotConfig.from_urdf(arm5_path, ee_names=["suction"], auto_task_mode=True)
+            self.assertEqual(cfg_arm5.end_effectors[0].name, "suction")
+            self.assertEqual(cfg_arm5.end_effectors[0].task_mode, "axis_free")
+
+            cfg_rail = RobotConfig.from_urdf(rail_path, ee_frames={"ee": "tcp"}, auto_task_mode=True)
+            self.assertEqual(cfg_rail.end_effectors[0].task_mode, "pose")
+            kin_rail = RobotKinematics(cfg_rail)
+            self.assertTrue(kin_rail.is_mixed_chain)
+            self.assertEqual(kin_rail.nq, 8)
+
+            # Naming a joint directly in ee_frames must still infer chain DoFs properly
+            cfg_joint_ee = RobotConfig.from_urdf(rail_path, ee_frames={"ee": "j6"}, auto_task_mode=True)
+            self.assertEqual(cfg_joint_ee.end_effectors[0].task_mode, "pose")
+
+    def test_axis_free_jacobian_matches_finite_differences_and_spin_invariant(self):
+        cfg = RobotConfig.from_json(Path(__file__).parent / "fixtures" / "redundant_arm.json")
+        solver = GeneralPositionIK(cfg, PositionIKConfig(task_mode="axis_free"))
+        kin = solver.kinematics
+        q_tgt = np.array([0.5, -0.8, 0.4, -1.2, 0.3, 0.6, -0.5])
+        target = solver.forward_kinematics(q_tgt)
+        # Spin target arbitrarily about its tool Z-axis — axis_free residual must be unchanged.
+        rz = Pose.from_rpy(0, 0, 117.0, degrees=True).rotation
+        spun_target = {"left": Pose(target["left"].position, target["left"].rotation @ rz)}
+
+        q_eval = np.array([-0.4, 0.3, -0.5, -0.6, 0.2, -0.4, 0.7])
+        r0, j0, pe0, oe0, c0 = solver._eval_group_errors(
+            q_eval, target, kin.get_data(), compute_jacobians=True, v_indices=kin.ee_v_indices["left"]
+        )
+        r1, j1, pe1, oe1, c1 = solver._eval_group_errors(
+            q_eval, spun_target, kin.get_data(), compute_jacobians=True, v_indices=kin.ee_v_indices["left"]
+        )
+        self.assertEqual(r0.shape, (5,))
+        self.assertEqual(j0.shape, (5, 7))
+        self.assertAlmostEqual(oe0["left"], oe1["left"], places=12)
+        self.assertAlmostEqual(c0, c1, places=12)
+
+        h = 1e-6
+        numerical = np.column_stack([
+            (
+                solver._eval_group_errors(
+                    q_eval - d, target, kin.get_data(),
+                    compute_jacobians=False, v_indices=kin.ee_v_indices["left"],
+                )[0]
+                - solver._eval_group_errors(
+                    q_eval + d, target, kin.get_data(),
+                    compute_jacobians=False, v_indices=kin.ee_v_indices["left"],
+                )[0]
+            ) / (2.0 * h)
+            for d in h * np.eye(kin.nq)
+        ])
+        np.testing.assert_allclose(j0, numerical, rtol=0, atol=1e-6)
+
+    def test_scara_4dof_and_5dof_axis_free_solve_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            scara_path = tmp_dir / "scara.urdf"
+            arm5_path = tmp_dir / "arm5.urdf"
+            _write_scara_4dof_urdf(scara_path)
+            _write_arm_5dof_urdf(arm5_path)
+
+            # 4-DoF SCARA: position_yaw (4D) and position_only (3D)
+            scara_cfg = RobotConfig.from_urdf(scara_path, auto_task_mode=True)
+            scara_ik = GeneralPositionIK(scara_cfg)
+            q_s = np.array([0.7, -1.1, 0.12, 0.9])
+            tgt_s = scara_ik.forward_kinematics(q_s)["tcp"]
+            res_4d = scara_ik.solve({"tcp": tgt_s}, q_init=np.zeros(4))
+            self.assertTrue(res_4d.success, res_4d.message)
+            self.assertLess(res_4d.max_position_error, 1e-4)
+            self.assertLess(res_4d.max_orientation_error, 1e-4)
+
+            res_3d = scara_ik.solve({"tcp": tgt_s}, q_init=np.zeros(4), task_mode="position_only")
+            self.assertTrue(res_3d.success, res_3d.message)
+            self.assertLess(res_3d.max_position_error, 1e-4)
+            self.assertEqual(res_3d.max_orientation_error, 0.0)
+
+            # Custom 6-vector weights matching position_yaw
+            res_custom = scara_ik.solve(
+                {"tcp": tgt_s}, q_init=np.zeros(4), task_weights=(1, 1, 1, 0, 0, 1)
+            )
+            self.assertTrue(res_custom.success, res_custom.message)
+            self.assertLess(res_custom.max_position_error, 1e-4)
+            self.assertLess(res_custom.max_orientation_error, 1e-4)
+
+            # 5-DoF arm: 5D axis_free ignores arbitrary spin about tool Z
+            arm5_cfg = RobotConfig.from_urdf(arm5_path, auto_task_mode=True)
+            arm5_ik = GeneralPositionIK(arm5_cfg)
+            q_5 = np.array([0.6, -0.5, 1.0, 0.4, -0.7])
+            p_5 = arm5_ik.forward_kinematics(q_5)["tcp"]
+            rz = Pose.from_rpy(0, 0, 135.0, degrees=True).rotation
+            spun = Pose(p_5.position, p_5.rotation @ rz)
+            res_5d = arm5_ik.solve({"tcp": spun}, q_init=np.zeros(5))
+            self.assertTrue(res_5d.success, res_5d.message)
+            self.assertLess(res_5d.max_position_error, 1e-4)
+            self.assertLess(res_5d.max_orientation_error, 1e-4)
+            actual = arm5_ik.forward_kinematics(res_5d.q)["tcp"]
+            self.assertGreater(float(np.dot(actual.rotation[:, 2], spun.rotation[:, 2])), 1.0 - 1e-7)
+
+    def test_mixed_prismatic_revolute_step_caps_and_convergence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rail_path = Path(tmp) / "rail.urdf"
+            _write_mobile_rail_arm_urdf(rail_path)
+            cfg = RobotConfig.from_urdf(rail_path, ee_frames={"ee": "tcp"})
+            solver = GeneralPositionIK(cfg)
+            q_goal = np.array([0.6, 0.25, 0.4, -0.5, 0.8, 0.3, -0.4, 0.5])
+            target = solver.forward_kinematics(q_goal)
+
+            res = solver.solve(target, q_init=np.zeros(8))
+            self.assertTrue(res.success, res.message)
+            self.assertLess(res.max_position_error, 1e-4)
+            self.assertLess(res.max_orientation_error, 1e-4)
+
+            # Separate prismatic meter cap vs revolute radian cap
+            far_target = {"ee": Pose.from_rpy(0, 0, 0, x=3.0, y=0.0, z=2.0)}
+            capped = solver.solve(
+                far_target, q_init=np.zeros(8), max_step_rad=0.2, max_step_m=0.05, max_restarts=0
+            )
+            self.assertLessEqual(float(np.max(np.abs(capped.q[:2]))), 0.05 + 1e-12)
+            self.assertLessEqual(float(np.max(np.abs(capped.q[2:]))), 0.2 + 1e-12)
+
+            # Prismatic margin of 0.04m (= 0.16 rad-eq >= 0.10) must not trigger spurious restarts
+            q_near_rail = np.array([0.0, -0.36, 0.2, -0.4, 0.7, 0.2, -0.3, 0.3])
+            near_target = solver.forward_kinematics(q_near_rail)
+            with patch.object(solver, "_run_lm_attempt", wraps=solver._run_lm_attempt) as attempts:
+                res_near = solver.solve(near_target, q_init=q_near_rail + np.array([0.0, 0.02, 0.05, 0, 0, 0, 0, 0]))
+            self.assertTrue(res_near.success, res_near.message)
+            self.assertEqual(attempts.call_count, 1)
+
+            # Invalid task_mode / task_weights rejected
+            with self.assertRaises(ValueError):
+                PositionIKConfig(task_mode="invalid_mode")
+            with self.assertRaises(ValueError):
+                PositionIKConfig(task_weights=(0, 0, 0, 0, 0, 0))
+            with self.assertRaises(ValueError):
+                PositionIKConfig(max_step_m=-0.1)

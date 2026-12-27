@@ -40,10 +40,28 @@ step = velocity.solve(result.joint_positions, {"left": Twist((0.01, 0., 0.), fra
 print(step.success, step.scale)
 ```
 
+## 多机型快速适配与统一控制模式
+
+`ik.profiles` 与 `ik.control` 提供面向不同构型（4 轴 SCARA、5 轴/6 轴协作臂、7 轴冗余臂、移动导轨/升降复合臂、独立或腰部耦合双臂）与不同控制接口（`position` / `velocity` / `delta_position` / `trajectory`）的统一适配层：
+
+```python
+from ik import ControlMode, infer_profile_from_urdf
+
+profile = infer_profile_from_urdf("tests/fixtures/redundant_arm.urdf")
+controller = profile.create_controller()
+target = controller.kinematics.forward_kinematics(controller.state_q)
+cmd = controller.step(mode=ControlMode.POSITION, targets=target)
+traj = controller.step(mode=ControlMode.TRAJECTORY, waypoints=[target])
+```
+
+- **URDF 自动发现与任务掩码**：`RobotConfig.from_urdf(..., auto_task_mode=True)` 自动识别基座、末端与运动链，支持 `TASK_MODES`（`pose`、`position_only`、`axis_free`、`orientation_only`、`position_yaw`）、自定义 6 维 `task_weights` 以及混合移动/旋转关节度量缩放。
+- **机型预设与 JSON 持久化**：`infer_profile_from_urdf`、`make_6dof_cobot_profile`、`make_7dof_redundant_profile`、`make_dual_arm_profile`、`make_mobile_manipulator_profile` 与 `RobotProfile.save_json` / `from_json`。
+- **驱动映射与安全限幅**：`RobotControlSpec` + `UniversalIKController` 支持自定义关节顺序、电机 ID、符号翻转、零偏、角度/长度单位转换（`rad`/`deg`、`m`/`mm`）、躯干/双臂分组载荷拆分、硬限位/速度/加速度/加加速度/单步限幅、以及 `CalibrationProfile` 标定闭环。
+
 ## 边界和维护
 
 - `GeneralPositionIK` 默认使用 LM。冗余机构可开启 `diversity=True` 获取候选，并通过 `validator` 做额外约束校验。可选 CasADi 离线导出命令需要显式传入 `python -m ik.gen_so --config robot.json`。
-- `GeneralVelocityIK` 支持独立链和共享腰部链、限位 QP 与直线跟踪。测试覆盖合成六轴、冗余七轴和腰部耦合双臂。
+- `GeneralVelocityIK` 支持独立链和共享腰部链、3D/4D/5D/6D 部分任务掩码、加速度约束、可操作度零空间优化、限位 QP 与直线跟踪。
 - `ik.calibration` 提供面向真实相机的 6D 运动学自标定（`ArucoTracker` + `KinematicCalibrator` + `CalibrationProfile`）与 `GeneralPositionIK.solve_calibrated(...)`，自动固定末端共线关节零偏避免秩亏、使用多高度参考标记检测相机漂移，并对冻结文件做 SHA-256 与 URDF 指纹校验。安装可选视觉依赖：`pip install ".[vision]"`；生成可打印标定板：`python -m ik.calibration generate-markers --ids 1 10 11 12 --out markers`。
 - 数值求解通过仅表示满足请求的运动学约束。碰撞、执行时序、传感器标定和设备限幅由调用层检查。本分支没有设备通信入口。
 - 分支维护规则见 [AGENTS.md](AGENTS.md)。

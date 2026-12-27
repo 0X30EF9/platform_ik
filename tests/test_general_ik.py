@@ -496,6 +496,105 @@ class GeneralIKTests(unittest.TestCase):
         self.assertFalse(fail_res.success)
         self.assertIn("validator", fail_res.message)
 
+    def test_velocity_ik_partial_task_masks_accel_limits_and_manipulability(self):
+        cfg = _redundant_arm()
+        # 1. Partial task masks (position_only & axis_free)
+        vel_pos = GeneralVelocityIK(
+            cfg, VelocityIKConfig(joint_velocity_scale=0.3, limit_mode="qp")
+        )
+        kin = vel_pos.kinematics
+        q = np.array([-0.55, 0.30, 0.25, -1.10, -0.30, 0.20, 0.0])
+        positions = kin.q_to_dict(q)
+        pose, jac = kin.pose_and_jacobian_in_base(q, "left")
+
+        # position_only tracks linear velocity regardless of angular twist
+        tw = Twist((0.03, -0.02, 0.01), (1.0, -1.0, 1.0), frame="base")
+        r_pos = vel_pos.solve(positions, {"left": tw}, task_mode="position_only")
+        self.assertTrue(r_pos.success, r_pos.message)
+        dq_pos = kin.q_from_dict(r_pos.joint_velocities_rad_s)
+        np.testing.assert_allclose((jac @ dq_pos)[:3], tw.linear_m_s, atol=1e-5)
+
+        # axis_free tracks linear + tool-XY angular twist while ignoring tool-Z spin
+        tw_af = Twist((0.02, 0.01, -0.01), (0.04, -0.03, 5.0), frame="tool")
+        r_af = vel_pos.solve(positions, {"left": tw_af}, task_mode="axis_free")
+        self.assertTrue(r_af.success, r_af.message)
+        dq_af = kin.q_from_dict(r_af.joint_velocities_rad_s)
+        lin_tool = pose.rotation.T @ (jac[:3] @ dq_af)
+        ang_tool = pose.rotation.T @ (jac[3:] @ dq_af)
+        np.testing.assert_allclose(lin_tool, tw_af.linear_m_s, atol=1e-5)
+        np.testing.assert_allclose(ang_tool[:2], tw_af.angular_rad_s[:2], atol=1e-5)
+
+        # 2. Acceleration limits (ramp up + sudden zero-twist deceleration)
+        a_max = 1.0
+        dt = 0.02
+        vel_acc = GeneralVelocityIK(
+            cfg, VelocityIKConfig(joint_velocity_scale=0.5, max_joint_acc=a_max, dt=dt, limit_mode="qp")
+        )
+        prev = {name: 0.0 for name in kin.active_joint_names}
+        cmd_twist = {"left": Twist((0.15, 0.0, 0.0), (0.0, 0.0, 0.0))}
+        for _ in range(5):
+            r_step = vel_acc.solve(positions, cmd_twist, prev_dq=prev, dt=dt)
+            self.assertTrue(r_step.success, r_step.message)
+            for jn, v in r_step.joint_velocities_rad_s.items():
+                self.assertLessEqual(abs(v - prev[jn]) / dt, a_max + 1e-7)
+            prev = r_step.joint_velocities_rad_s
+
+        # Sudden zero-twist stop must also respect deceleration limit
+        r_stop = vel_acc.solve(positions, {"left": Twist()}, prev_dq=prev, dt=dt)
+        self.assertTrue(r_stop.success, r_stop.message)
+        for jn, v in r_stop.joint_velocities_rad_s.items():
+            self.assertLessEqual(abs(v - prev[jn]) / dt, a_max + 1e-7)
+
+        # Reversal when 0 lies outside [v_low, v_high] must never return negative scale or violate accel limits
+        prev_fast = {name: 0.05 for name in kin.active_joint_names}
+        for mode in ("qp", "scale"):
+            with self.subTest(mode=mode):
+                vel_rev = GeneralVelocityIK(
+                    cfg,
+                    VelocityIKConfig(
+                        joint_velocity_scale=0.5, max_joint_acc=1.0, dt=0.01, limit_mode=mode
+                    ),
+                    kinematics=kin,
+                )
+                r_rev = vel_rev.solve(
+                    positions, {"left": Twist((-0.02, 0.0, 0.0))}, prev_dq=prev_fast, dt=0.01
+                )
+                self.assertGreaterEqual(r_rev.scale, 0.0)
+                self.assertLessEqual(r_rev.scale, 1.0)
+                for jn, v in r_rev.joint_velocities_rad_s.items():
+                    self.assertLessEqual(abs(v - prev_fast[jn]) / 0.01, 1.0 + 1e-7)
+                if not r_rev.success:
+                    self.assertEqual(r_rev.scale, 0.0)
+                else:
+                    dq_rev = kin.q_from_dict(r_rev.joint_velocities_rad_s)
+                    self.assertTrue(
+                        vel_rev._twist_error_ok(
+                            np.vstack((jac[:3], vel_rev.velocity_config.angular_weight_m * jac[3:])),
+                            dq_rev,
+                            r_rev.scale * np.array([-0.02, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                        )
+                    )
+
+        # 3. Nullspace manipulability gradient increases manipulability without perturbing twist
+        vel_base = GeneralVelocityIK(
+            cfg, VelocityIKConfig(joint_velocity_scale=0.4, limit_mode="scale", manipulability_gain=0.0)
+        )
+        vel_manip = GeneralVelocityIK(
+            cfg, VelocityIKConfig(joint_velocity_scale=0.4, limit_mode="scale", manipulability_gain=0.2),
+            kinematics=kin,
+        )
+        tw_small = {"left": Twist((0.01, 0.0, 0.0))}
+        r0 = vel_base.solve(positions, tw_small)
+        r1 = vel_manip.solve(positions, tw_small)
+        self.assertTrue(r0.success and r1.success)
+        dq0 = kin.q_from_dict(r0.joint_velocities_rad_s)
+        dq1 = kin.q_from_dict(r1.joint_velocities_rad_s)
+        np.testing.assert_allclose(jac @ (dq1 - dq0), 0.0, atol=1e-6)
+        w0 = float(np.linalg.slogdet(jac @ jac.T)[1])
+        _, jac_next = kin.pose_and_jacobian_in_base(q + 0.02 * (dq1 - dq0), "left")
+        w1 = float(np.linalg.slogdet(jac_next @ jac_next.T)[1])
+        self.assertGreater(w1, w0)
+
 
 if __name__ == "__main__":
     unittest.main()

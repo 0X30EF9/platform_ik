@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 import hashlib
 from itertools import islice, product
 import logging
@@ -17,8 +18,9 @@ from typing import Any
 
 import numpy as np
 import pinocchio as pin
+from scipy.linalg.lapack import dposv
 
-from .config import PositionIKConfig, RobotConfig
+from .config import PositionIKConfig, RobotConfig, resolve_task_weights
 from .kinematics import RobotKinematics
 from .types import IKCandidate, IKResult, Pose
 
@@ -26,6 +28,80 @@ from .types import IKCandidate, IKResult, Pose
 logger = logging.getLogger(__name__)
 
 _GroupCandidate = tuple[np.ndarray, dict[str, float], dict[str, float], float]
+
+
+@dataclass(frozen=True)
+class _TaskSpec:
+    mode_kind: str
+    pos_weights: np.ndarray
+    ori_weights: np.ndarray
+    pos_sqrt: np.ndarray
+    ori_sqrt: np.ndarray
+    pos_idx: np.ndarray
+    ori_idx: np.ndarray
+    all_pos: bool
+    all_ori: bool
+    uniform_pos: bool
+    uniform_ori: bool
+    pos_active: bool
+    ori_active: bool
+    raw_pos_zero: bool
+    raw_ori_zero: bool
+    is_default_6d: bool
+
+
+def _spd_solve(h_mat: np.ndarray, rhs: np.ndarray) -> np.ndarray | None:
+    """Fast Cholesky solve for small SPD normal matrices via LAPACK dposv."""
+    _, sol, info = dposv(h_mat, rhs, lower=0, overwrite_a=0, overwrite_b=0)
+    if info == 0:
+        return sol
+    try:
+        return np.linalg.solve(h_mat, rhs)
+    except np.linalg.LinAlgError:
+        return None
+
+
+def _axis_free_residual_and_jac(
+    cur_rot: np.ndarray,
+    target_rot: np.ndarray,
+    jac_ang_base: np.ndarray | None,
+) -> tuple[np.ndarray, float, np.ndarray | None]:
+    """Exact 2D geodesic tool-Z axis alignment error and analytical Jacobian (-de/dq).
+
+    Aligns cur_rot[:, 2] to target_rot[:, 2] with complete invariance to tool-Z spin.
+    """
+    z_cur = cur_rot[:, 2]
+    v0 = float(target_rot[0, 0] * z_cur[0] + target_rot[1, 0] * z_cur[1] + target_rot[2, 0] * z_cur[2])
+    v1 = float(target_rot[0, 1] * z_cur[0] + target_rot[1, 1] * z_cur[1] + target_rot[2, 1] * z_cur[2])
+    v2 = float(target_rot[0, 2] * z_cur[0] + target_rot[1, 2] * z_cur[1] + target_rot[2, 2] * z_cur[2])
+    s = math.hypot(v0, v1)
+    phi = math.atan2(s, v2)
+    if s > 1e-12:
+        g = phi / s
+        e_2d = np.array([g * v1, -g * v0], dtype=float)
+    elif v2 >= 0.0:
+        g = 1.0
+        e_2d = np.zeros(2, dtype=float)
+    else:
+        e_2d = np.array([math.pi, 0.0], dtype=float)
+
+    if jac_ang_base is None:
+        return e_2d, phi, None
+
+    if s <= 1e-6 and v2 < 0.0:
+        return e_2d, phi, target_rot[:, :2].T @ jac_ang_base
+
+    c = (s * v2 - phi) / (s * s * s) if s > 1e-6 else (-2.0 / 3.0)
+    k = 1.0 + c * v2
+    m01 = -v0 * v1 * k
+    m_mat = np.array(
+        [
+            [g * v2 + v1 * v1 * k, m01, -g * v0],
+            [m01, g * v2 + v0 * v0 * k, -g * v1],
+        ],
+        dtype=float,
+    )
+    return e_2d, phi, (m_mat @ target_rot.T) @ jac_ang_base
 
 
 def _expired(deadline: float | None) -> bool:
@@ -83,11 +159,104 @@ class GeneralPositionIK:
         self.init_time_s = 0.0
         self.last_result: IKResult | None = None
         self._casadi_solvers: dict[tuple[str, ...], Any] = {}
+        self._group_index_cache: dict[tuple[str, ...], tuple[np.ndarray, np.ndarray]] = {}
+        self._ee_configs = {ee.name: ee for ee in robot_config.end_effectors}
+        self._default_task_specs: dict[str, _TaskSpec] = self._resolve_task_specs(
+            tuple(self._ee_configs.keys()), None, None
+        )
 
         if self.ik_config.backend == "casadi":
             start = time.perf_counter()
             self._init_casadi_backends()
             self.init_time_s = time.perf_counter() - start
+
+    def _build_task_spec(
+        self,
+        mode: str,
+        raw_weights: Sequence[float] | None,
+    ) -> _TaskSpec:
+        cfg = self.ik_config
+        mode_kind, w6 = resolve_task_weights(mode, raw_weights)
+        w_pos_raw = np.asarray(w6[:3], dtype=float)
+        w_ori_raw = np.asarray(w6[3:5] if mode_kind == "axis_free" else w6[3:], dtype=float)
+        pos_w = cfg.pos_weight * w_pos_raw
+        ori_w = cfg.ori_weight * w_ori_raw
+        pos_idx = np.flatnonzero(pos_w > 0.0)
+        ori_idx = np.flatnonzero(ori_w > 0.0)
+        if pos_idx.size == 0 and ori_idx.size == 0:
+            raise ValueError("effective task weights have no active axis")
+        all_pos = pos_idx.size == 3
+        all_ori = mode_kind == "cartesian" and ori_idx.size == 3
+        uniform_pos = all_pos and bool(pos_w[0] == pos_w[1] == pos_w[2])
+        uniform_ori = all_ori and bool(ori_w[0] == ori_w[1] == ori_w[2])
+        is_legacy_pose = mode == "pose" and raw_weights is None
+        return _TaskSpec(
+            mode_kind=mode_kind,
+            pos_weights=pos_w,
+            ori_weights=ori_w,
+            pos_sqrt=np.sqrt(pos_w[pos_idx]) if pos_idx.size else np.empty(0, dtype=float),
+            ori_sqrt=np.sqrt(ori_w[ori_idx]) if ori_idx.size else np.empty(0, dtype=float),
+            pos_idx=pos_idx,
+            ori_idx=ori_idx,
+            all_pos=all_pos,
+            all_ori=all_ori,
+            uniform_pos=uniform_pos,
+            uniform_ori=uniform_ori,
+            pos_active=pos_idx.size > 0,
+            ori_active=ori_idx.size > 0,
+            raw_pos_zero=is_legacy_pose and cfg.pos_weight == 0.0,
+            raw_ori_zero=is_legacy_pose and cfg.ori_weight == 0.0,
+            is_default_6d=is_legacy_pose,
+        )
+
+    def _resolve_task_specs(
+        self,
+        ee_names: Sequence[str],
+        task_mode: str | Mapping[str, str] | None,
+        task_weights: Sequence[float] | Mapping[str, Sequence[float]] | None,
+    ) -> dict[str, _TaskSpec]:
+        if task_mode is None and task_weights is None and hasattr(self, "_default_task_specs"):
+            return self._default_task_specs
+        cfg = self.ik_config
+        specs: dict[str, _TaskSpec] = {}
+        mode_is_map = isinstance(task_mode, Mapping)
+        weights_is_map = isinstance(task_weights, Mapping)
+        if mode_is_map:
+            unknown = [k for k in task_mode if k not in self._ee_configs]
+            if unknown:
+                raise ValueError(f"unknown end-effector in task_mode: {unknown}")
+        if weights_is_map:
+            unknown = [k for k in task_weights if k not in self._ee_configs]
+            if unknown:
+                raise ValueError(f"unknown end-effector in task_weights: {unknown}")
+
+        for name in ee_names:
+            ee = self._ee_configs[name]
+            call_mode = task_mode.get(name) if mode_is_map else task_mode
+            call_weights = task_weights.get(name) if weights_is_map else task_weights
+
+            if call_mode is not None or call_weights is not None:
+                eff_mode = call_mode if call_mode is not None else (cfg.task_mode or ee.task_mode)
+                eff_weights = call_weights
+            elif cfg.task_mode is not None or cfg.task_weights is not None:
+                eff_mode = cfg.task_mode if cfg.task_mode is not None else ee.task_mode
+                eff_weights = cfg.task_weights
+            else:
+                eff_mode = ee.task_mode
+                eff_weights = ee.task_weights
+
+            specs[name] = self._build_task_spec(eff_mode, eff_weights)
+        return specs
+
+    def _group_joint_scales(self, q_indices: np.ndarray) -> np.ndarray | None:
+        kin = self.kinematics
+        if not kin.is_mixed_chain or q_indices.size == 0:
+            return None
+        pris = kin.prismatic_mask[q_indices]
+        rev = kin.revolute_mask[q_indices]
+        if np.any(pris) and np.any(rev):
+            return np.where(pris, self.ik_config.prismatic_scale_m, 1.0)
+        return None
 
     @property
     def nq(self) -> int:
@@ -238,12 +407,15 @@ class GeneralPositionIK:
         pos_tolerance: float | None = None,
         ori_tolerance: float | None = None,
         max_step_rad: float | None = None,
+        max_step_m: float | None = None,
         max_restarts: int | None = None,
         diversity: bool = False,
         max_candidates: int = 8,
         validator: Callable[[np.ndarray], bool] | None = None,
         timeout_s: float | None = None,
         rng_seed: int | None = 42,
+        task_mode: str | Mapping[str, str] | None = None,
+        task_weights: Sequence[float] | Mapping[str, Sequence[float]] | None = None,
     ) -> IKResult:
         """Solve position IK for one or more configured end-effectors.
 
@@ -252,9 +424,13 @@ class GeneralPositionIK:
         branches so callers (e.g. MoveIt / FCL collision checkers) can pick a valid
         collision-free posture without falling back to slower solvers.
 
-        With ``max_step_rad``, all attempts stay within the initial joint box.
-        On a miss, LM can pull toward the initial posture and polish even when
-        ``max_restarts=0``. Set ``proximal_fallback=False`` to skip these stages.
+        With ``max_step_rad`` / ``max_step_m``, all attempts stay within the initial
+        joint box. On a miss, LM can pull toward the initial posture and polish even
+        when ``max_restarts=0``. Set ``proximal_fallback=False`` to skip these stages.
+
+        ``task_mode`` and ``task_weights`` allow per-EE 3D/4D/5D/6D task masking
+        (``"pose"``, ``"position_only"``, ``"axis_free"``, ``"orientation_only"``,
+        ``"position_yaw"``, or custom 6-vector weights).
 
         ``timeout_s`` is a cooperative budget across groups, restarts and validation.
         A complete, valid solution survives a timeout during optional refinement.
@@ -270,13 +446,25 @@ class GeneralPositionIK:
             or not math.isfinite(timeout_s) or timeout_s <= 0.0
         ):
             raise ValueError("timeout_s must be positive and finite")
+        if max_step_rad is not None and (
+            isinstance(max_step_rad, bool) or not isinstance(max_step_rad, Real)
+            or not math.isfinite(max_step_rad) or max_step_rad <= 0.0
+        ):
+            raise ValueError("max_step_rad must be positive and finite")
+        if max_step_m is not None and (
+            isinstance(max_step_m, bool) or not isinstance(max_step_m, Real)
+            or not math.isfinite(max_step_m) or max_step_m <= 0.0
+        ):
+            raise ValueError("max_step_m must be positive and finite")
         deadline = None if timeout_s is None else t0 + float(timeout_s)
         target_poses = self._normalize_targets(targets)
+        task_specs = self._resolve_task_specs(tuple(target_poses.keys()), task_mode, task_weights)
         # Preserve unwrapped inputs from previous capped solves. Only physical
         # limits contribute to reported margins, independently of the step box.
+        kin = self.kinematics
         wrapped = self._wrapped_mask()
-        limit_low = self.kinematics.lower_limits.copy()
-        limit_high = self.kinematics.upper_limits.copy()
+        limit_low = kin.lower_limits.copy()
+        limit_high = kin.upper_limits.copy()
         limit_low[wrapped], limit_high[wrapped] = -math.inf, math.inf
         q_start = self._prepare_q_init(q_init, limit_low, limit_high)
 
@@ -284,17 +472,37 @@ class GeneralPositionIK:
         max_iter = cfg.max_iterations if max_iterations is None else int(max_iterations)
         pos_tol = cfg.pos_tolerance if pos_tolerance is None else float(pos_tolerance)
         ori_tol = cfg.ori_tolerance if ori_tolerance is None else float(ori_tolerance)
-        step_cap = cfg.max_step_rad if max_step_rad is None else float(max_step_rad)
+        step_cap_rad = cfg.max_step_rad if max_step_rad is None else float(max_step_rad)
+        step_cap_m = cfg.max_step_m if max_step_m is None else float(max_step_m)
         restarts = cfg.max_restarts if max_restarts is None else int(max_restarts)
         max_cands = max(1, min(16, int(max_candidates)))
 
+        has_step_cap = step_cap_rad is not None or step_cap_m is not None
         low, high = limit_low, limit_high
-        if step_cap is not None:
-            low = np.maximum(low, q_start - step_cap)
-            high = np.minimum(high, q_start + step_cap)
+        step_cap: float | None = None
+        if has_step_cap:
+            cap_vec = np.full(self.nq, math.inf, dtype=float)
+            if step_cap_rad is not None:
+                cap_vec[~kin.prismatic_mask] = step_cap_rad
+            if step_cap_m is not None:
+                cap_vec[kin.prismatic_mask] = step_cap_m
+            elif step_cap_rad is not None:
+                cap_vec[kin.prismatic_mask] = (
+                    step_cap_rad * cfg.prismatic_scale_m if kin.is_mixed_chain else step_cap_rad
+                )
+            finite_cap = np.isfinite(cap_vec)
+            low = np.maximum(low, q_start - cap_vec)
+            high = np.minimum(high, q_start + cap_vec)
             # Round only outward errors inward. nextafter cannot cross q_start.
-            np.nextafter(low, q_start, out=low, where=q_start - low > step_cap)
-            np.nextafter(high, q_start, out=high, where=high - q_start > step_cap)
+            np.nextafter(low, q_start, out=low, where=finite_cap & (q_start - low > cap_vec))
+            np.nextafter(high, q_start, out=high, where=finite_cap & (high - q_start > cap_vec))
+            step_cap = (
+                step_cap_rad
+                if step_cap_rad is not None
+                else (step_cap_m / cfg.prismatic_scale_m if kin.is_mixed_chain else step_cap_m)
+            )
+
+        wrap_cap_flag = step_cap_rad
 
         def _make_candidate(
             q_vec: np.ndarray,
@@ -305,7 +513,7 @@ class GeneralPositionIK:
             margin = self._limit_margin(q_vec, active_idx, limit_low, limit_high)
             return IKCandidate(
                 q=q_vec.copy(),
-                joint_positions=self.kinematics.q_to_dict(q_vec),
+                joint_positions=kin.q_to_dict(q_vec),
                 position_errors=dict(pe),
                 orientation_errors=dict(oe),
                 min_limit_margin=margin,
@@ -313,14 +521,18 @@ class GeneralPositionIK:
             )
 
         active_groups: list[tuple[tuple[str, ...], dict[str, Pose], np.ndarray]] = []
-        for group in self.kinematics.ee_groups:
+        for group in kin.ee_groups:
             group_targets = {name: target_poses[name] for name in group if name in target_poses}
             if group_targets:
                 q_idx, _ = self._group_joint_indices(tuple(group_targets))
                 active_groups.append((group, group_targets, q_idx))
-        active_arr = np.concatenate([idx for _, _, idx in active_groups])
+        active_arr = (
+            active_groups[0][2]
+            if len(active_groups) == 1
+            else np.concatenate([idx for _, _, idx in active_groups])
+        )
 
-        q_sol = self._wrap_angles_for_limits(q_start.copy(), wrapped, q_start, step_cap)
+        q_sol = self._wrap_angles_for_limits(q_start.copy(), wrapped, q_start, wrap_cap_flag)
         total_iters = 0
         pos_errors: dict[str, float] = {}
         ori_errors: dict[str, float] = {}
@@ -335,15 +547,21 @@ class GeneralPositionIK:
             for group, group_targets, q_idx in active_groups:
                 if _expired(deadline):
                     break
-                # Partial coupled groups use LM with just the requested targets.
-                if cfg.backend == "casadi" and not sample and len(group_targets) == len(group):
+                all_default_6d = all(task_specs[name].is_default_6d for name in group_targets)
+                # Partial coupled groups or custom task masks use LM.
+                if (
+                    cfg.backend == "casadi"
+                    and not sample
+                    and len(group_targets) == len(group)
+                    and all_default_6d
+                ):
                     # Keep the finite scalar model limits for the native solver.
-                    lb = self.kinematics.lower_limits if step_cap is None else low
-                    ub = self.kinematics.upper_limits if step_cap is None else high
+                    lb = kin.lower_limits if not has_step_cap else low
+                    ub = kin.upper_limits if not has_step_cap else high
                     g_q, g_iters, g_ok, g_pos, g_ori, g_msg = self._solve_group_casadi(
                         group, group_targets, q_sol, lb, ub, pos_tol, ori_tol
                     )
-                    g_q = self._wrap_angles_for_limits(g_q, wrapped, q_start, step_cap)
+                    g_q = self._wrap_angles_for_limits(g_q, wrapped, q_start, wrap_cap_flag)
                     margin = self._limit_margin(g_q, q_idx, low, high)
                     g_cands = [(g_q, g_pos, g_ori, margin)] if g_ok else []
                 else:
@@ -351,8 +569,10 @@ class GeneralPositionIK:
                         group_targets, q_sol, q_start, low, high,
                         max_iter=max_iter, pos_tol=pos_tol, ori_tol=ori_tol,
                         max_restarts=restarts, diversity=sample, step_cap=step_cap,
+                        wrap_cap=wrap_cap_flag,
                         max_candidates=max(8, max_cands) if validator is not None else max_cands,
                         deadline=deadline, rng_seed=rng_seed,
+                        task_specs=task_specs,
                     )
                 q_sol = g_q
                 total_iters += g_iters
@@ -400,11 +620,14 @@ class GeneralPositionIK:
         if all_converged:
             primary = final_candidates[0]
             q_sol = primary.q.copy()
+            joint_positions = dict(primary.joint_positions)
             pos_errors, ori_errors = primary.position_errors.copy(), primary.orientation_errors.copy()
-        elif _expired(deadline):
-            messages = ["IK timeout"]
-        elif not messages:
-            messages.append("all converged candidates rejected by validator")
+        else:
+            joint_positions = kin.q_to_dict(q_sol)
+            if _expired(deadline):
+                messages = ["IK timeout"]
+            elif not messages:
+                messages.append("all converged candidates rejected by validator")
 
         min_margin = (
             final_candidates[0].min_limit_margin
@@ -415,7 +638,7 @@ class GeneralPositionIK:
         result = IKResult(
             success=all_converged,
             q=q_sol,
-            joint_positions=self.kinematics.q_to_dict(q_sol),
+            joint_positions=joint_positions,
             position_errors=pos_errors,
             orientation_errors=ori_errors,
             iterations=total_iters,
@@ -442,8 +665,12 @@ class GeneralPositionIK:
     # ------------------------------------------------------------------
 
     def _group_joint_indices(self, ee_names: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+        key = tuple(ee_names)
+        cached = self._group_index_cache.get(key)
+        if cached is not None:
+            return cached
         q_idx_set: set[int] = set()
-        for name in ee_names:
+        for name in key:
             q_idx_set.update(int(i) for i in self.kinematics.ee_q_indices[name])
         q_indices = np.array(sorted(q_idx_set), dtype=int)
         # Scalar 1-DOF joints have identical ordering in q and v.
@@ -451,7 +678,26 @@ class GeneralPositionIK:
             [self.kinematics.joint_v_indices[self.kinematics.active_joint_names[i]] for i in q_indices],
             dtype=int,
         )
-        return q_indices, v_indices
+        result = (q_indices, v_indices)
+        self._group_index_cache[key] = result
+        return result
+
+    @staticmethod
+    def _within_group_tol(
+        pos_errs: Mapping[str, float],
+        ori_errs: Mapping[str, float],
+        group_targets: Mapping[str, Pose],
+        specs: Mapping[str, _TaskSpec],
+        pos_tol: float,
+        ori_tol: float,
+    ) -> bool:
+        for name in group_targets:
+            spec = specs[name]
+            if spec.pos_active and pos_errs[name] >= pos_tol:
+                return False
+            if spec.ori_active and ori_errs[name] >= ori_tol:
+                return False
+        return True
 
     def _eval_group_errors(
         self,
@@ -462,13 +708,10 @@ class GeneralPositionIK:
         compute_jacobians: bool,
         v_indices: np.ndarray,
         need_residual: bool = True,
+        task_specs: Mapping[str, _TaskSpec] | None = None,
     ) -> tuple[np.ndarray, np.ndarray | None, dict[str, float], dict[str, float], float]:
-        cfg = self.ik_config
         kin = self.kinematics
-        w_p = cfg.pos_weight
-        w_r = cfg.ori_weight
-        w_p_sqrt = math.sqrt(w_p)
-        w_r_sqrt = math.sqrt(w_r)
+        specs = self._default_task_specs if task_specs is None else task_specs
         build_residual = compute_jacobians or need_residual
 
         if compute_jacobians:
@@ -478,61 +721,182 @@ class GeneralPositionIK:
             pin.framesForwardKinematics(kin.model, data, q)
 
         base_id = kin.base_frame_id
-        base_inv = None if base_id == 0 else data.oMf[base_id].inverse()
+        if kin._base_is_identity_pose:
+            base_inv = None
+        elif not kin._base_is_moving:
+            base_inv = kin._static_base_inv
+        else:
+            base_inv = data.oMf[base_id].inverse()
 
-        if len(group_targets) == 1 and not compute_jacobians and not build_residual:
+        # Fast path for the most common single-EE uniform 6D pose case.
+        if len(group_targets) == 1:
             (name, target), = group_targets.items()
-            ee_pose = data.oMf[kin.ee_frame_ids[name]]
-            cur = ee_pose if base_inv is None else base_inv * ee_pose
-            e_p = target.position - cur.translation
-            e_r = pin.log3(target.rotation @ cur.rotation.T)
-            p2 = float(e_p[0] * e_p[0] + e_p[1] * e_p[1] + e_p[2] * e_p[2])
-            r2 = float(e_r[0] * e_r[0] + e_r[1] * e_r[1] + e_r[2] * e_r[2])
-            return (
-                np.empty(0, dtype=float),
-                None,
-                {name: math.sqrt(p2)},
-                {name: math.sqrt(r2)},
-                w_p * p2 + w_r * r2,
-            )
+            spec = specs[name]
+            if spec.mode_kind == "cartesian" and spec.uniform_pos and spec.uniform_ori:
+                ee_id = kin.ee_frame_ids[name]
+                ee_pose = data.oMf[ee_id]
+                cur = ee_pose if base_inv is None else base_inv * ee_pose
+                e_p = target.position - cur.translation
+                r_err = target.rotation @ cur.rotation.T
+                e_r = pin.log3(r_err)
+                p2 = float(e_p[0] * e_p[0] + e_p[1] * e_p[1] + e_p[2] * e_p[2])
+                r2 = float(e_r[0] * e_r[0] + e_r[1] * e_r[1] + e_r[2] * e_r[2])
+                w_p = float(spec.pos_weights[0])
+                w_r = float(spec.ori_weights[0])
+                task_cost = w_p * p2 + w_r * r2
+                pos_errs = {name: math.sqrt(p2)}
+                ori_errs = {name: math.sqrt(r2)}
+                if not build_residual:
+                    return np.empty(0, dtype=float), None, pos_errs, ori_errs, task_cost
+                wp_s = float(spec.pos_sqrt[0])
+                wr_s = float(spec.ori_sqrt[0])
+                r_vec = np.empty(6, dtype=float)
+                r_vec[:3] = wp_s * e_p
+                r_vec[3:] = wr_s * e_r
+                if not compute_jacobians:
+                    return r_vec, None, pos_errs, ori_errs, task_cost
+                jac = kin._relative_jacobian(
+                    kin.model, data, base_id, ee_id, v_indices,
+                    base_is_moving=kin._base_is_moving,
+                    base_is_identity_rot=kin._base_is_identity_rot,
+                )
+                j_mat = np.empty((6, len(v_indices)), dtype=float)
+                j_mat[:3] = wp_s * jac[:3]
+                j_mat[3:] = wr_s * (pin.Jlog3(r_err) @ jac[3:])
+                return r_vec, j_mat, pos_errs, ori_errs, task_cost
 
         residuals: list[np.ndarray] = []
         jac_blocks: list[np.ndarray] = []
-        pos_errs: dict[str, float] = {}
-        ori_errs: dict[str, float] = {}
+        pos_errs = {}
+        ori_errs = {}
         task_cost = 0.0
 
         for name, target in group_targets.items():
+            spec = specs[name]
             ee_id = kin.ee_frame_ids[name]
             ee_pose = data.oMf[ee_id]
             cur = ee_pose if base_inv is None else base_inv * ee_pose
-            e_p = target.position - cur.translation
-            # Geodesic rotation vector in base_frame: R_target = exp([e_r]_x) @ R_cur
-            r_err = target.rotation @ cur.rotation.T
-            e_r = pin.log3(r_err)
 
-            p2 = float(e_p[0] * e_p[0] + e_p[1] * e_p[1] + e_p[2] * e_p[2])
-            r2 = float(e_r[0] * e_r[0] + e_r[1] * e_r[1] + e_r[2] * e_r[2])
-            pos_errs[name] = math.sqrt(p2)
-            ori_errs[name] = math.sqrt(r2)
-            task_cost += w_p * p2 + w_r * r2
+            # Position residual
+            if spec.pos_active or spec.raw_pos_zero:
+                e_p = target.position - cur.translation
+                if spec.all_pos or spec.raw_pos_zero:
+                    p2 = float(e_p[0] * e_p[0] + e_p[1] * e_p[1] + e_p[2] * e_p[2])
+                    pos_errs[name] = math.sqrt(p2)
+                    if spec.uniform_pos:
+                        task_cost += float(spec.pos_weights[0]) * p2
+                    elif spec.pos_active:
+                        task_cost += float(np.dot(spec.pos_weights, e_p * e_p))
+                else:
+                    e_p_act = e_p[spec.pos_idx]
+                    pos_errs[name] = math.sqrt(float(e_p_act @ e_p_act))
+                    task_cost += float(np.dot(spec.pos_weights[spec.pos_idx], e_p_act * e_p_act))
+            else:
+                e_p = None
+                pos_errs[name] = 0.0
+
+            # Orientation residual
+            r_err = None
+            e_r = None
+            e_2d = None
+            if spec.mode_kind == "axis_free":
+                if spec.ori_active:
+                    e_2d, phi, _ = _axis_free_residual_and_jac(cur.rotation, target.rotation, None)
+                    if spec.ori_idx.size == 2:
+                        ori_errs[name] = phi
+                        if spec.ori_weights[0] == spec.ori_weights[1]:
+                            task_cost += float(spec.ori_weights[0]) * (phi * phi)
+                        else:
+                            task_cost += float(
+                                spec.ori_weights[0] * e_2d[0] * e_2d[0]
+                                + spec.ori_weights[1] * e_2d[1] * e_2d[1]
+                            )
+                    else:
+                        e_2d_act = e_2d[spec.ori_idx]
+                        ori_errs[name] = math.sqrt(float(e_2d_act @ e_2d_act))
+                        task_cost += float(
+                            np.dot(spec.ori_weights[spec.ori_idx], e_2d_act * e_2d_act)
+                        )
+                else:
+                    ori_errs[name] = 0.0
+            elif spec.ori_active or spec.raw_ori_zero:
+                # Geodesic rotation vector in base_frame: R_target = exp([e_r]_x) @ R_cur
+                r_err = target.rotation @ cur.rotation.T
+                e_r = pin.log3(r_err)
+                if spec.all_ori or spec.raw_ori_zero:
+                    r2 = float(e_r[0] * e_r[0] + e_r[1] * e_r[1] + e_r[2] * e_r[2])
+                    ori_errs[name] = math.sqrt(r2)
+                    if spec.uniform_ori:
+                        task_cost += float(spec.ori_weights[0]) * r2
+                    elif spec.ori_active:
+                        task_cost += float(np.dot(spec.ori_weights, e_r * e_r))
+                else:
+                    e_r_act = e_r[spec.ori_idx]
+                    ori_errs[name] = math.sqrt(float(e_r_act @ e_r_act))
+                    task_cost += float(np.dot(spec.ori_weights[spec.ori_idx], e_r_act * e_r_act))
+            else:
+                ori_errs[name] = 0.0
 
             if build_residual:
-                if w_p > 0.0:
-                    residuals.append(w_p_sqrt * e_p)
-                if w_r > 0.0:
-                    residuals.append(w_r_sqrt * e_r)
+                if spec.pos_active:
+                    assert e_p is not None
+                    if spec.uniform_pos:
+                        residuals.append(float(spec.pos_sqrt[0]) * e_p)
+                    elif spec.all_pos:
+                        residuals.append(spec.pos_sqrt * e_p)
+                    else:
+                        residuals.append(spec.pos_sqrt * e_p[spec.pos_idx])
+                if spec.ori_active:
+                    if spec.mode_kind == "axis_free":
+                        assert e_2d is not None
+                        if spec.ori_idx.size == 2:
+                            residuals.append(spec.ori_sqrt * e_2d)
+                        else:
+                            residuals.append(spec.ori_sqrt * e_2d[spec.ori_idx])
+                    else:
+                        assert e_r is not None
+                        if spec.uniform_ori:
+                            residuals.append(float(spec.ori_sqrt[0]) * e_r)
+                        elif spec.all_ori:
+                            residuals.append(spec.ori_sqrt * e_r)
+                        else:
+                            residuals.append(spec.ori_sqrt * e_r[spec.ori_idx])
 
             if compute_jacobians:
                 jac = kin._relative_jacobian(
                     kin.model, data, base_id, ee_id, v_indices,
                     base_is_moving=kin._base_is_moving,
+                    base_is_identity_rot=kin._base_is_identity_rot,
                 )
-                if w_p > 0.0:
-                    jac_blocks.append(w_p_sqrt * jac[:3])
-                if w_r > 0.0:
-                    # R_err changes by a right perturbation -omega_base. J = -de/dq.
-                    jac_blocks.append(w_r_sqrt * (pin.Jlog3(r_err) @ jac[3:]))
+                if spec.pos_active:
+                    if spec.uniform_pos:
+                        jac_blocks.append(float(spec.pos_sqrt[0]) * jac[:3])
+                    elif spec.all_pos:
+                        jac_blocks.append(spec.pos_sqrt[:, None] * jac[:3])
+                    else:
+                        jac_blocks.append(spec.pos_sqrt[:, None] * jac[spec.pos_idx])
+                if spec.ori_active:
+                    if spec.mode_kind == "axis_free":
+                        _, _, j_2d = _axis_free_residual_and_jac(
+                            cur.rotation, target.rotation, jac[3:]
+                        )
+                        assert j_2d is not None
+                        if spec.ori_idx.size == 2:
+                            jac_blocks.append(spec.ori_sqrt[:, None] * j_2d)
+                        else:
+                            jac_blocks.append(spec.ori_sqrt[:, None] * j_2d[spec.ori_idx])
+                    else:
+                        assert r_err is not None
+                        # R_err changes by a right perturbation -omega_base. J = -de/dq.
+                        j_log = pin.Jlog3(r_err)
+                        if spec.uniform_ori:
+                            jac_blocks.append(float(spec.ori_sqrt[0]) * (j_log @ jac[3:]))
+                        elif spec.all_ori:
+                            jac_blocks.append(spec.ori_sqrt[:, None] * (j_log @ jac[3:]))
+                        else:
+                            jac_blocks.append(
+                                spec.ori_sqrt[:, None] * (j_log[spec.ori_idx] @ jac[3:])
+                            )
 
         if not build_residual:
             return np.empty(0, dtype=float), None, pos_errs, ori_errs, task_cost
@@ -550,31 +914,60 @@ class GeneralPositionIK:
         q_indices: np.ndarray,
         low: np.ndarray,
         high: np.ndarray,
+        *,
+        scales: np.ndarray | None = None,
     ) -> float:
         if q_indices.size == 0:
             return 0.0
         q_sub = q[q_indices]
         lo, hi = low[q_indices], high[q_indices]
         finite = np.isfinite(lo) & np.isfinite(hi)
-        return float(np.min(np.minimum(q_sub - lo, hi - q_sub), where=finite, initial=math.inf))
+        margins = np.minimum(q_sub - lo, hi - q_sub)
+        if scales is not None:
+            margins = margins / scales
+        return float(np.min(margins, where=finite, initial=math.inf))
 
     def _limit_repulsion_gradient(
         self,
         q_sub: np.ndarray,
         low_sub: np.ndarray,
         high_sub: np.ndarray,
+        *,
+        scales: np.ndarray | None = None,
+        finite: np.ndarray | None = None,
     ) -> np.ndarray:
         zone = self.ik_config.limit_repulsion_zone_rad
         if zone <= 0.0:
             return np.zeros_like(q_sub)
-        d_lo = np.maximum(q_sub - low_sub, 1e-4)
-        d_hi = np.maximum(high_sub - q_sub, 1e-4)
+        if finite is None:
+            finite = np.isfinite(low_sub) & np.isfinite(high_sub)
+        if not finite.any():
+            return np.zeros_like(q_sub)
+        d_lo = q_sub - low_sub
+        d_hi = high_sub - q_sub
+        if scales is None:
+            mask_lo = finite & (d_lo < zone)
+            mask_hi = finite & (d_hi < zone)
+            rep = np.zeros_like(q_sub)
+            if mask_lo.any():
+                dl_raw = d_lo[mask_lo]
+                rep[mask_lo] += (zone - np.maximum(dl_raw, 1e-4)) / np.maximum(dl_raw, 0.03)
+            if mask_hi.any():
+                dh_raw = d_hi[mask_hi]
+                rep[mask_hi] -= (zone - np.maximum(dh_raw, 1e-4)) / np.maximum(dh_raw, 0.03)
+            return rep
+        zone_v = zone * scales
+        mask_lo = finite & (d_lo < zone_v)
+        mask_hi = finite & (d_hi < zone_v)
         rep = np.zeros_like(q_sub)
-        finite = np.isfinite(low_sub) & np.isfinite(high_sub)
-        mask_lo = finite & (d_lo < zone)
-        mask_hi = finite & (d_hi < zone)
-        rep[mask_lo] += (zone - d_lo[mask_lo]) / np.maximum(d_lo[mask_lo], 0.03)
-        rep[mask_hi] -= (zone - d_hi[mask_hi]) / np.maximum(d_hi[mask_hi], 0.03)
+        if mask_lo.any():
+            s_lo = scales[mask_lo]
+            dl_raw = d_lo[mask_lo]
+            rep[mask_lo] += s_lo * (zone_v[mask_lo] - np.maximum(dl_raw, 1e-4 * s_lo)) / np.maximum(dl_raw, 0.03 * s_lo)
+        if mask_hi.any():
+            s_hi = scales[mask_hi]
+            dh_raw = d_hi[mask_hi]
+            rep[mask_hi] -= s_hi * (zone_v[mask_hi] - np.maximum(dh_raw, 1e-4 * s_hi)) / np.maximum(dh_raw, 0.03 * s_hi)
         return rep
 
     def _polish_limit_margin(
@@ -590,48 +983,58 @@ class GeneralPositionIK:
         ori_tol: float,
         steps: int = 8,
         deadline: float | None = None,
-    ) -> tuple[np.ndarray, dict[str, float], dict[str, float]]:
+        task_specs: Mapping[str, _TaskSpec] | None = None,
+        joint_scales: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, dict[str, float], dict[str, float], float]:
         cfg = self.ik_config
+        specs = self._default_task_specs if task_specs is None else task_specs
+        scales = self._group_joint_scales(q_indices) if joint_scales is None else joint_scales
+        inv_scales = None if scales is None else (1.0 / scales)
         data = self.kinematics.get_data()
         q = q_start.copy()
         n = len(q_indices)
         eye_n = np.eye(n, dtype=float)
+        reg_diag = 1e-5 * eye_n if inv_scales is None else np.diag(1e-5 * (inv_scales * inv_scales))
+        snap_diag = 1e-6 * eye_n if inv_scales is None else np.diag(1e-6 * (inv_scales * inv_scales))
         low_sub = low[q_indices]
         high_sub = high[q_indices]
         finite = np.isfinite(low_sub) & np.isfinite(high_sub)
         midpoint = 0.5 * (low_sub[finite] + high_sub[finite])
 
-        _, _, best_pe, best_oe, _ = self._eval_group_errors(
-            q, group_targets, data, compute_jacobians=False, v_indices=v_indices
+        _, _, best_pe, best_oe, best_cost = self._eval_group_errors(
+            q, group_targets, data, compute_jacobians=False, v_indices=v_indices, task_specs=specs
         )
         best_q = q.copy()
-        best_margin = self._limit_margin(q, q_indices, low, high)
-
-        def _within(pe: dict[str, float], oe: dict[str, float]) -> bool:
-            return (cfg.pos_weight == 0.0 or max(pe.values()) < pos_tol) and (
-                cfg.ori_weight == 0.0 or max(oe.values()) < ori_tol
-            )
+        best_margin = self._limit_margin(q, q_indices, low, high, scales=scales)
 
         for _ in range(steps):
             if _expired(deadline) or best_margin >= cfg.desired_limit_margin_rad + 0.05:
                 break
             r_vec, j_mat, _, _, _ = self._eval_group_errors(
-                q, group_targets, data, compute_jacobians=True, v_indices=v_indices
+                q, group_targets, data, compute_jacobians=True, v_indices=v_indices, task_specs=specs
             )
             assert j_mat is not None
             if n <= j_mat.shape[0]:
                 break
-            jt_j = j_mat.T @ j_mat + 1e-5 * eye_n
-            try:
-                dq_corr = np.linalg.solve(jt_j, j_mat.T @ r_vec)
-                null_proj = eye_n - np.linalg.solve(jt_j, j_mat.T @ j_mat)
-            except np.linalg.LinAlgError:
+            jt_j_raw = j_mat.T @ j_mat
+            jt_j = jt_j_raw + reg_diag
+            dq_corr = _spd_solve(jt_j, j_mat.T @ r_vec)
+            if dq_corr is None:
                 break
             q_sub = q[q_indices]
-            sec = 0.25 * self._limit_repulsion_gradient(q_sub, low_sub, high_sub)
+            sec = 0.25 * self._limit_repulsion_gradient(
+                q_sub, low_sub, high_sub, scales=scales, finite=finite
+            )
             sec[finite] += 0.04 * (midpoint - q_sub[finite])
-            dq_null = null_proj @ sec
-            n_norm = float(np.linalg.norm(dq_null))
+            proj_part = _spd_solve(jt_j, jt_j_raw @ sec)
+            if proj_part is None:
+                break
+            dq_null = sec - proj_part
+            n_norm = (
+                float(np.linalg.norm(dq_null))
+                if inv_scales is None
+                else float(np.linalg.norm(dq_null * inv_scales))
+            )
             if n_norm < 1e-5:
                 break
             if n_norm > 0.14:
@@ -644,28 +1047,31 @@ class GeneralPositionIK:
                 q_try = q.copy()
                 q_try[q_indices] = np.clip(q_sub + dq_corr + alpha * dq_null, low_sub, high_sub)
                 r_c, j_c, _, _, _ = self._eval_group_errors(
-                    q_try, group_targets, data, compute_jacobians=True, v_indices=v_indices
+                    q_try, group_targets, data, compute_jacobians=True, v_indices=v_indices, task_specs=specs
                 )
                 if _expired(deadline):
                     break
                 assert j_c is not None
-                try:
-                    dq_snap = np.linalg.solve(j_c.T @ j_c + 1e-6 * eye_n, j_c.T @ r_c)
+                dq_snap = _spd_solve(j_c.T @ j_c + snap_diag, j_c.T @ r_c)
+                if dq_snap is not None:
                     q_try[q_indices] = np.clip(q_try[q_indices] + dq_snap, low_sub, high_sub)
-                except np.linalg.LinAlgError:
-                    pass
-                _, _, pe_c, oe_c, _ = self._eval_group_errors(
-                    q_try, group_targets, data, compute_jacobians=False, v_indices=v_indices
+                _, _, pe_c, oe_c, cost_c = self._eval_group_errors(
+                    q_try, group_targets, data, compute_jacobians=False, v_indices=v_indices, task_specs=specs
                 )
-                m_try = self._limit_margin(q_try, q_indices, low, high)
-                if _within(pe_c, oe_c) and m_try > best_margin + 1e-4:
+                m_try = self._limit_margin(q_try, q_indices, low, high, scales=scales)
+                if (
+                    self._within_group_tol(pe_c, oe_c, group_targets, specs, pos_tol, ori_tol)
+                    and m_try > best_margin + 1e-4
+                ):
                     q = q_try
-                    best_q, best_pe, best_oe, best_margin = q_try.copy(), pe_c, oe_c, m_try
+                    best_q, best_pe, best_oe, best_cost, best_margin = (
+                        q_try.copy(), pe_c, oe_c, cost_c, m_try
+                    )
                     improved = True
                     break
             if not improved:
                 break
-        return best_q, best_pe, best_oe
+        return best_q, best_pe, best_oe, best_cost
 
     def _sample_nullspace_branches(
         self,
@@ -681,32 +1087,36 @@ class GeneralPositionIK:
         step_rad: float = 0.16,
         steps_per_dir: int = 8,
         deadline: float | None = None,
+        task_specs: Mapping[str, _TaskSpec] | None = None,
+        joint_scales: np.ndarray | None = None,
     ) -> list[_GroupCandidate]:
         """Walk along the exact SVD nullspace manifold at constant target pose."""
-        cfg = self.ik_config
+        specs = self._default_task_specs if task_specs is None else task_specs
+        scales = self._group_joint_scales(q_indices) if joint_scales is None else joint_scales
+        inv_scales = None if scales is None else (1.0 / scales)
         data = self.kinematics.get_data()
         n = len(q_indices)
         low_sub = low[q_indices]
         high_sub = high[q_indices]
-        eye_n = np.eye(n, dtype=float)
+        snap_diag = (
+            1e-5 * np.eye(n, dtype=float)
+            if inv_scales is None
+            else np.diag(1e-5 * (inv_scales * inv_scales))
+        )
         samples: list[_GroupCandidate] = []
 
         _, j0, _, _, _ = self._eval_group_errors(
-            q_base, group_targets, data, compute_jacobians=True, v_indices=v_indices
+            q_base, group_targets, data, compute_jacobians=True, v_indices=v_indices, task_specs=specs
         )
         assert j0 is not None
         null_dim = n - j0.shape[0]
         if null_dim <= 0:
             return samples
+        j0_s = j0 if scales is None else (j0 * scales[None, :])
         try:
-            _, _, vt0 = np.linalg.svd(j0, full_matrices=True)
+            _, _, vt0 = np.linalg.svd(j0_s, full_matrices=True)
         except np.linalg.LinAlgError:
             return samples
-
-        def _within(pe: dict[str, float], oe: dict[str, float]) -> bool:
-            return (cfg.pos_weight == 0.0 or max(pe.values()) < pos_tol) and (
-                cfg.ori_weight == 0.0 or max(oe.values()) < ori_tol
-            )
 
         basis_count = min(null_dim, 2)
         for basis_idx in range(1, basis_count + 1):
@@ -718,8 +1128,11 @@ class GeneralPositionIK:
                     if _expired(deadline):
                         return samples
                     q_try = q_curr.copy()
-                    q_try[q_indices] = np.clip(q_curr[q_indices] + step_rad * v_prev, low_sub, high_sub)
-                    if float(np.linalg.norm(q_try[q_indices] - q_curr[q_indices])) < 1e-4:
+                    step_vec = step_rad * v_prev if scales is None else (step_rad * scales * v_prev)
+                    q_try[q_indices] = np.clip(q_curr[q_indices] + step_vec, low_sub, high_sub)
+                    diff = q_try[q_indices] - q_curr[q_indices]
+                    diff_norm = float(np.linalg.norm(diff if inv_scales is None else diff * inv_scales))
+                    if diff_norm < 1e-4:
                         break
                     snapped = False
                     pe_c: dict[str, float] = {}
@@ -728,36 +1141,45 @@ class GeneralPositionIK:
                         if _expired(deadline):
                             return samples
                         r_c, j_c, pe_c, oe_c, _ = self._eval_group_errors(
-                            q_try, group_targets, data, compute_jacobians=True, v_indices=v_indices
+                            q_try, group_targets, data, compute_jacobians=True, v_indices=v_indices, task_specs=specs
                         )
                         assert j_c is not None
-                        if _within(pe_c, oe_c):
+                        if self._within_group_tol(pe_c, oe_c, group_targets, specs, pos_tol, ori_tol):
                             snapped = True
                             break
-                        try:
-                            dq_snap = np.linalg.solve(j_c.T @ j_c + 1e-5 * eye_n, j_c.T @ r_c)
-                        except np.linalg.LinAlgError:
+                        dq_snap = _spd_solve(j_c.T @ j_c + snap_diag, j_c.T @ r_c)
+                        if dq_snap is None:
                             break
                         q_try[q_indices] = np.clip(q_try[q_indices] + dq_snap, low_sub, high_sub)
                     if _expired(deadline):
                         return samples
                     if not snapped:
                         _, _, pe_c, oe_c, _ = self._eval_group_errors(
-                            q_try, group_targets, data, compute_jacobians=False, v_indices=v_indices
+                            q_try, group_targets, data, compute_jacobians=False, v_indices=v_indices, task_specs=specs
                         )
-                        snapped = _within(pe_c, oe_c)
-                    if not snapped or float(np.max(np.abs(q_try[q_indices] - q_curr[q_indices]))) < 0.02:
+                        snapped = self._within_group_tol(pe_c, oe_c, group_targets, specs, pos_tol, ori_tol)
+                    step_moved = q_try[q_indices] - q_curr[q_indices]
+                    max_moved = float(
+                        np.max(np.abs(step_moved if inv_scales is None else step_moved * inv_scales))
+                    )
+                    if not snapped or max_moved < 0.02:
                         break
                     q_curr = q_try
                     samples.append(
-                        (q_curr.copy(), pe_c, oe_c, self._limit_margin(q_curr, q_indices, low, high))
+                        (
+                            q_curr.copy(),
+                            pe_c,
+                            oe_c,
+                            self._limit_margin(q_curr, q_indices, low, high, scales=scales),
+                        )
                     )
                     _, j_n, _, _, _ = self._eval_group_errors(
-                        q_curr, group_targets, data, compute_jacobians=True, v_indices=v_indices
+                        q_curr, group_targets, data, compute_jacobians=True, v_indices=v_indices, task_specs=specs
                     )
                     assert j_n is not None
+                    j_n_s = j_n if scales is None else (j_n * scales[None, :])
                     try:
-                        _, _, vt_n = np.linalg.svd(j_n, full_matrices=True)
+                        _, _, vt_n = np.linalg.svd(j_n_s, full_matrices=True)
                     except np.linalg.LinAlgError:
                         break
                     # Pick the new nullspace unit vector most aligned with v_prev.
@@ -791,9 +1213,17 @@ class GeneralPositionIK:
         damping_init: float | None = None,
         stagnation_window: int | None = None,
         stagnation_ratio: float = 0.95,
+        task_specs: Mapping[str, _TaskSpec] | None = None,
+        joint_scales: np.ndarray | None = None,
     ) -> tuple[np.ndarray, int, bool, dict[str, float], dict[str, float], float]:
         """Minimize the regularized objective, returning only the task cost for ranking."""
         cfg = self.ik_config
+        specs = self._default_task_specs if task_specs is None else task_specs
+        scales = self._group_joint_scales(q_indices) if joint_scales is None else joint_scales
+        inv_scales = None if scales is None else (1.0 / scales)
+        inv_scales_sq = None if inv_scales is None else (inv_scales * inv_scales)
+        scales_sq = None if scales is None else (scales * scales)
+
         mode = cfg.damping_mode if damping_mode is None else damping_mode
         step = cfg.trust_region_step if trust_region_step is ... else trust_region_step
         adaptive = step == "auto"
@@ -807,129 +1237,193 @@ class GeneralPositionIK:
         low_sub = low[q_indices]
         high_sub = high[q_indices]
         n = len(q_indices)
+        is_full_q = n == self.nq and (n == 0 or (q_indices[0] == 0 and q_indices[-1] == n - 1))
+        finite_bounds = np.isfinite(low_sub) & np.isfinite(high_sub)
+        any_finite_bounds = bool(np.any(finite_bounds))
+        rep_zone = cfg.limit_repulsion_zone_rad
+        rep_zone_vec = None if scales is None else (rep_zone * scales)
+        low_guard = low_sub + 1e-9
+        high_guard = high_sub - 1e-9
 
         lam = cfg.damping_init if damping_init is None else damping_init
         r_vec, j_mat, pos_errs, ori_errs, task_cost = self._eval_group_errors(
-            q, group_targets, data, compute_jacobians=True, v_indices=v_indices
+            q, group_targets, data, compute_jacobians=True, v_indices=v_indices, task_specs=specs
         )
         assert j_mat is not None
 
-        def _within_tol(pe: dict[str, float], oe: dict[str, float]) -> bool:
-            p_ok = cfg.pos_weight == 0.0 or max(pe.values()) < pos_tol
-            o_ok = cfg.ori_weight == 0.0 or max(oe.values()) < ori_tol
-            return p_ok and o_ok
+        def _within_tol(pe: Mapping[str, float], oe: Mapping[str, float]) -> bool:
+            return self._within_group_tol(pe, oe, group_targets, specs, pos_tol, ori_tol)
 
         initial_ok = _within_tol(pos_errs, ori_errs)
         if initial_ok or not n:
             return q, 0, initial_ok, pos_errs, ori_errs, task_cost
 
-        eye_n = np.eye(n, dtype=float)
-        damping = eye_n if mode == "fixed" else np.zeros((n, n), dtype=float)
+        if mode == "fixed":
+            damping_diag = np.ones(n, dtype=float) if inv_scales_sq is None else inv_scales_sq.copy()
+        else:
+            damping_diag = np.zeros(n, dtype=float)
         use_nullspace = proximal_weight == 0.0 and n > j_mat.shape[0] and (
             cfg.posture_weight > 0.0 or cfg.smooth_weight > 0.0 or cfg.limit_repulsion_weight > 0.0
         )
         null_scales = (1.0, 0.0) if mode == "fixed" else (1.0, 0.5, 0.0)
+        rhs2 = np.empty((n, 2), dtype=float) if use_nullspace else None
+        diag_stride = n + 1
         win_cost = task_cost
         iters = 0
         for iters in range(1, max_iter + 1):
             if _expired(deadline):
                 break
-            q_sub = q[q_indices]
+            q_sub = q if is_full_q else q[q_indices]
             jt_j = j_mat.T @ j_mat
             jt_r = j_mat.T @ r_vec
             # The pull toward the anchor must not affect the damping scale.
             if mode != "fixed":
                 diag_task = jt_j.diagonal()
-                max_diag = max(1.0, float(diag_task.max()))
-                if mode == "relative":
-                    damping.flat[:: n + 1] = max_diag
+                if scales_sq is None:
+                    max_diag = max(1.0, float(diag_task.max()))
+                    if mode == "relative":
+                        damping_diag.fill(max_diag)
+                    else:
+                        np.maximum(diag_task, 1e-6 * max_diag, out=damping_diag)
                 else:
-                    damping.flat[:: n + 1] = np.maximum(diag_task, 1e-6 * max_diag)
+                    max_diag = max(1.0, float((diag_task * scales_sq).max()))
+                    if mode == "relative":
+                        np.multiply(max_diag, inv_scales_sq, out=damping_diag)
+                    else:
+                        np.maximum(diag_task, (1e-6 * max_diag) * inv_scales_sq, out=damping_diag)
 
             cost = task_cost
             sec_grad = None
             if proximal_weight > 0.0:
                 anchor_delta = q_anc_sub - q_sub
-                cost += proximal_weight * float(anchor_delta @ anchor_delta)
-                jt_j.flat[:: n + 1] += proximal_weight
-                jt_r += proximal_weight * anchor_delta
+                if inv_scales_sq is None:
+                    cost += proximal_weight * float(anchor_delta @ anchor_delta)
+                    jt_j.flat[::diag_stride] += proximal_weight
+                    jt_r += proximal_weight * anchor_delta
+                else:
+                    pw = proximal_weight * inv_scales_sq
+                    cost += float(anchor_delta @ (pw * anchor_delta))
+                    jt_j.flat[::diag_stride] += pw
+                    jt_r += pw * anchor_delta
             elif use_nullspace:
                 sec_grad = (
                     cfg.posture_weight * (q_nom_sub - q_sub)
                     + cfg.smooth_weight * (q_anc_sub - q_sub)
-                    + cfg.limit_repulsion_weight * self._limit_repulsion_gradient(q_sub, low_sub, high_sub)
                 )
+                if cfg.limit_repulsion_weight > 0.0 and rep_zone > 0.0 and any_finite_bounds:
+                    if rep_zone_vec is None:
+                        near_bound = bool(
+                            (finite_bounds & ((q_sub - low_sub < rep_zone) | (high_sub - q_sub < rep_zone))).any()
+                        )
+                    else:
+                        near_bound = bool(
+                            (finite_bounds & ((q_sub - low_sub < rep_zone_vec) | (high_sub - q_sub < rep_zone_vec))).any()
+                        )
+                    if near_bound:
+                        sec_grad = sec_grad + cfg.limit_repulsion_weight * self._limit_repulsion_gradient(
+                            q_sub, low_sub, high_sub, scales=scales, finite=finite_bounds
+                        )
+
+            at_low = q_sub <= low_guard
+            at_high = q_sub >= high_guard
+            any_at_bound = bool(at_low.any() or at_high.any())
+            jt_j_sec = (jt_j @ sec_grad) if sec_grad is not None else None
 
             accepted = False
             while lam <= cfg.damping_max and not _expired(deadline):
-                h_mat = jt_j + lam * damping
+                h_mat = jt_j.copy()
+                h_mat.flat[::diag_stride] += lam * damping_diag
                 null_step = None
                 ns_full = None
-                try:
-                    if sec_grad is not None:
-                        rhs = np.empty((n, 2), dtype=float)
-                        rhs[:, 0] = jt_r
-                        rhs[:, 1] = jt_j @ sec_grad
-                        sol = np.linalg.solve(h_mat, rhs)
-                        dq_task = sol[:, 0]
-                        ns_full = sec_grad - sol[:, 1]
-                    else:
-                        dq_task = np.linalg.solve(h_mat, jt_r)
-                except np.linalg.LinAlgError:
-                    lam *= 10.0
-                    continue
+                if sec_grad is not None:
+                    assert rhs2 is not None and jt_j_sec is not None
+                    rhs2[:, 0] = jt_r
+                    rhs2[:, 1] = jt_j_sec
+                    sol = _spd_solve(h_mat, rhs2)
+                    if sol is None:
+                        lam *= 10.0
+                        continue
+                    dq_task = sol[:, 0]
+                    ns_full = sec_grad - sol[:, 1]
+                else:
+                    dq_task = _spd_solve(h_mat, jt_r)
+                    if dq_task is None:
+                        lam *= 10.0
+                        continue
 
                 # Active-set re-solve when variables are pinned against bounds and pushing outward.
-                blocked = ((q_sub <= low_sub + 1e-9) & (dq_task < 0.0)) | (
-                    (q_sub >= high_sub - 1e-9) & (dq_task > 0.0)
-                )
-                if np.any(blocked):
-                    if np.all(blocked):
+                if any_at_bound:
+                    blocked = (at_low & (dq_task < 0.0)) | (at_high & (dq_task > 0.0))
+                else:
+                    blocked = None
+                if blocked is not None and blocked.any():
+                    if blocked.all():
                         break
                     free = ~blocked
                     h_free = h_mat[free][:, free]
                     jt_j_free = jt_j[free][:, free]
                     jr_free = jt_r[free]
-                    try:
-                        dq_free = np.linalg.solve(h_free, jr_free)
-                        if mode != "fixed" and proximal_weight == 0.0:
-                            # Refine the free step once to reduce damping bias at a pinned joint.
-                            dq_free += np.linalg.solve(h_free, jr_free - jt_j_free @ dq_free)
-                        dq_task = np.zeros(n, dtype=float)
-                        dq_task[free] = dq_free
-                        if sec_grad is not None:
-                            sec_free = sec_grad[free]
-                            null_step = np.zeros(n, dtype=float)
-                            null_step[free] = sec_free - np.linalg.solve(h_free, jt_j_free @ sec_free)
-                    except np.linalg.LinAlgError:
+                    dq_free = _spd_solve(h_free, jr_free)
+                    if dq_free is None:
                         lam *= 10.0
                         continue
+                    if mode != "fixed" and proximal_weight == 0.0:
+                        # Refine the free step once to reduce damping bias at a pinned joint.
+                        ref = _spd_solve(h_free, jr_free - jt_j_free @ dq_free)
+                        if ref is not None:
+                            dq_free = dq_free + ref
+                    dq_task = np.zeros(n, dtype=float)
+                    dq_task[free] = dq_free
+                    if sec_grad is not None:
+                        sec_free = sec_grad[free]
+                        ns_f = _spd_solve(h_free, jt_j_free @ sec_free)
+                        if ns_f is None:
+                            lam *= 10.0
+                            continue
+                        null_step = np.zeros(n, dtype=float)
+                        null_step[free] = sec_free - ns_f
                 else:
                     null_step = ns_full
 
                 if null_step is not None:
-                    step_norm = math.sqrt(float(null_step @ null_step))
+                    if inv_scales is None:
+                        step_norm = math.sqrt(float(null_step @ null_step))
+                    else:
+                        ns_s = null_step * inv_scales
+                        step_norm = math.sqrt(float(ns_s @ ns_s))
                     if step_norm > 0.2:
                         null_step *= 0.2 / step_norm
 
                 # Backtrack the secondary motion before abandoning it for a task-only trial.
-                scales = null_scales if null_step is not None else (0.0,)
-                for alpha in scales:
+                trial_alphas = null_scales if null_step is not None else (0.0,)
+                for alpha in trial_alphas:
                     if _expired(deadline):
                         return q, iters, False, pos_errs, ori_errs, task_cost
                     dq = dq_task
                     if alpha and null_step is not None:
                         dq = dq_task + alpha * null_step
-                    dn = float(np.max(np.abs(dq))) if step is not None else 0.0
+                    if step is not None:
+                        dn = float(np.abs(dq if inv_scales is None else dq * inv_scales).max())
+                    else:
+                        dn = 0.0
                     step_capped = dn > delta
                     if step_capped:
                         dq = dq * (delta / dn)
                     trial_sub = np.clip(q_sub + dq, low_sub, high_sub)
                     dq_eff = trial_sub - q_sub
-                    if not alpha and float(dq_eff @ dq_eff) < 1e-24:
-                        return q, iters, False, pos_errs, ori_errs, task_cost
-                    q_trial = q.copy()
-                    q_trial[q_indices] = trial_sub
+                    if not alpha:
+                        eff_sq = (
+                            float(dq_eff @ dq_eff)
+                            if inv_scales is None
+                            else float((dq_eff * inv_scales) @ (dq_eff * inv_scales))
+                        )
+                        if eff_sq < 1e-24:
+                            return q, iters, False, pos_errs, ori_errs, task_cost
+                    if is_full_q:
+                        q_trial = trial_sub
+                    else:
+                        q_trial = q.copy()
+                        q_trial[q_indices] = trial_sub
                     _, _, pe_t, oe_t, task_t = self._eval_group_errors(
                         q_trial,
                         group_targets,
@@ -937,16 +1431,20 @@ class GeneralPositionIK:
                         compute_jacobians=False,
                         v_indices=v_indices,
                         need_residual=False,
+                        task_specs=specs,
                     )
                     cost_t = task_t
                     if proximal_weight > 0.0:
                         anchor_delta = q_anc_sub - trial_sub
-                        cost_t += proximal_weight * float(anchor_delta @ anchor_delta)
+                        if inv_scales_sq is None:
+                            cost_t += proximal_weight * float(anchor_delta @ anchor_delta)
+                        else:
+                            cost_t += proximal_weight * float(anchor_delta @ (inv_scales_sq * anchor_delta))
                     if cost_t < cost or (
                         alpha and _within_tol(pe_t, oe_t)
                         and cost_t <= cost * 1.05 + 1e-12
-                        and self._limit_margin(q_trial, q_indices, low, high)
-                        > self._limit_margin(q, q_indices, low, high)
+                        and self._limit_margin(q_trial, q_indices, low, high, scales=scales)
+                        > self._limit_margin(q, q_indices, low, high, scales=scales)
                     ):
                         q, pos_errs, ori_errs, task_cost = q_trial, pe_t, oe_t, task_t
                         if adaptive and not alpha:
@@ -979,9 +1477,9 @@ class GeneralPositionIK:
                 if (
                     cfg.desired_limit_margin_rad > 0.0
                     and n > j_mat.shape[0]
-                    and self._limit_margin(q, q_indices, low, high) < cfg.desired_limit_margin_rad
+                    and self._limit_margin(q, q_indices, low, high, scales=scales) < cfg.desired_limit_margin_rad
                 ):
-                    q, pos_errs, ori_errs = self._polish_limit_margin(
+                    q, pos_errs, ori_errs, task_cost = self._polish_limit_margin(
                         q,
                         group_targets,
                         q_indices,
@@ -991,10 +1489,8 @@ class GeneralPositionIK:
                         pos_tol=pos_tol,
                         ori_tol=ori_tol,
                         deadline=deadline,
-                    )
-                    task_cost = sum(
-                        cfg.pos_weight * pos_errs[k] ** 2 + cfg.ori_weight * ori_errs[k] ** 2
-                        for k in group_targets
+                        task_specs=specs,
+                        joint_scales=scales,
                     )
                 return q, iters, True, pos_errs, ori_errs, task_cost
 
@@ -1003,9 +1499,10 @@ class GeneralPositionIK:
                 and proximal_weight == 0.0
                 and iters % stagnation_window == 0
             ):
-                far_from_tol = (
-                    (cfg.pos_weight > 0.0 and max(pos_errs.values()) > 5.0 * pos_tol)
-                    or (cfg.ori_weight > 0.0 and max(ori_errs.values()) > 5.0 * ori_tol)
+                far_from_tol = any(
+                    (specs[k].pos_active and pos_errs[k] > 5.0 * pos_tol)
+                    or (specs[k].ori_active and ori_errs[k] > 5.0 * ori_tol)
+                    for k in group_targets
                 )
                 if far_from_tol and task_cost > stagnation_ratio * win_cost:
                     break
@@ -1014,7 +1511,7 @@ class GeneralPositionIK:
             if iters == max_iter:
                 break
             r_vec, j_mat, pos_errs, ori_errs, task_cost = self._eval_group_errors(
-                q, group_targets, data, compute_jacobians=True, v_indices=v_indices
+                q, group_targets, data, compute_jacobians=True, v_indices=v_indices, task_specs=specs
             )
             assert j_mat is not None
 
@@ -1034,9 +1531,11 @@ class GeneralPositionIK:
         max_restarts: int,
         diversity: bool = False,
         step_cap: float | None = None,
+        wrap_cap: float | None = None,
         max_candidates: int = 8,
         deadline: float | None = None,
         rng_seed: int | None = 42,
+        task_specs: Mapping[str, _TaskSpec] | None = None,
     ) -> tuple[
         np.ndarray,
         int,
@@ -1047,11 +1546,14 @@ class GeneralPositionIK:
         list[_GroupCandidate],
     ]:
         q_indices, v_indices = self._group_joint_indices(tuple(group_targets.keys()))
+        specs = self._default_task_specs if task_specs is None else task_specs
+        scales = self._group_joint_scales(q_indices)
+        inv_scales = None if scales is None else (1.0 / scales)
 
         cfg = self.ik_config
         kin = self.kinematics
         wrapped = self._wrapped_mask()
-        check_gap = step_cap is None and cfg.wrap_full_turn_joints and np.any(
+        check_gap = wrap_cap is None and cfg.wrap_full_turn_joints and np.any(
             wrapped & (kin.upper_limits - kin.lower_limits < math.tau)
         )
         fallback = step_cap is not None and cfg.proximal_fallback and not diversity
@@ -1101,20 +1603,19 @@ class GeneralPositionIK:
             cost: float = math.inf, margin: float | None = None,
         ) -> tuple[np.ndarray, bool]:
             nonlocal best_q, best_pos, best_ori, best_cost
-            q_cand = self._wrap_angles_for_limits(q, wrapped, q_anchor, step_cap)
+            q_cand = self._wrap_angles_for_limits(q, wrapped, q_anchor, wrap_cap)
             if check_gap and not np.array_equal(q_cand, q):
                 # Clamping a rounded full-turn limit can matter at tight tolerances.
                 _, _, pe, oe, cost = self._eval_group_errors(
-                    q_cand, group_targets, kin.get_data(), compute_jacobians=False, v_indices=v_indices
+                    q_cand, group_targets, kin.get_data(), compute_jacobians=False,
+                    v_indices=v_indices, task_specs=specs,
                 )
-                ok = (cfg.pos_weight == 0.0 or max(pe.values()) < pos_tol) and (
-                    cfg.ori_weight == 0.0 or max(oe.values()) < ori_tol
-                )
+                ok = self._within_group_tol(pe, oe, group_targets, specs, pos_tol, ori_tol)
             if cost < best_cost:
                 best_q, best_pos, best_ori, best_cost = q_cand, pe, oe, cost
             if ok:
                 if margin is None:
-                    margin = self._limit_margin(q_cand, q_indices, low, high)
+                    margin = self._limit_margin(q_cand, q_indices, low, high, scales=scales)
                 converged_raw.append((q_cand, pe, oe, margin))
             return q_cand, ok
 
@@ -1135,6 +1636,7 @@ class GeneralPositionIK:
                 damping_mode=mode, trust_region_step=step, step_cap=step_cap,
                 proximal_weight=weight, damping_init=init,
                 stagnation_window=stagnation_window,
+                task_specs=specs, joint_scales=scales,
             )
             total_iters += iters
             return record_candidate(q_cand, ok, pe, oe, cost)
@@ -1179,7 +1681,8 @@ class GeneralPositionIK:
         if diversity and converged_raw and not _expired(deadline):
             sweep_bases = [converged_raw[0][0]]
             for cq, _, _, _ in converged_raw[1:]:
-                if float(np.max(np.abs(cq[q_indices] - sweep_bases[0][q_indices]))) >= 0.35:
+                diff = cq[q_indices] - sweep_bases[0][q_indices]
+                if float(np.max(np.abs(diff if inv_scales is None else diff * inv_scales))) >= 0.35:
                     sweep_bases.append(cq)
                     break
             for base_q in sweep_bases:
@@ -1188,6 +1691,7 @@ class GeneralPositionIK:
                 branches = self._sample_nullspace_branches(
                     base_q, group_targets, q_indices, v_indices, low, high,
                     pos_tol=pos_tol, ori_tol=ori_tol, deadline=deadline,
+                    task_specs=specs, joint_scales=scales,
                 )
                 for cq, pe, oe, margin in branches:
                     record_candidate(cq, True, pe, oe, margin=margin)
@@ -1201,7 +1705,8 @@ class GeneralPositionIK:
 
             def _rank(item: _GroupCandidate) -> tuple[int, float, float]:
                 cq, _, _, margin = item
-                delta = float(np.sum(np.abs(cq[q_indices] - q_anchor[q_indices])))
+                diff = cq[q_indices] - q_anchor[q_indices]
+                delta = float(np.sum(np.abs(diff if inv_scales is None else diff * inv_scales)))
                 if margin >= desired:
                     return (0, delta, -margin)
                 if margin >= 0.5 * desired:
@@ -1213,7 +1718,15 @@ class GeneralPositionIK:
             for item in ranked:
                 cq = item[0]
                 if all(
-                    float(np.max(np.abs(cq[q_indices] - ex[0][q_indices]))) >= 0.12
+                    float(
+                        np.max(
+                            np.abs(
+                                (cq[q_indices] - ex[0][q_indices])
+                                if inv_scales is None
+                                else (cq[q_indices] - ex[0][q_indices]) * inv_scales
+                            )
+                        )
+                    ) >= 0.12
                     for ex in unique
                 ):
                     unique.append(item)
