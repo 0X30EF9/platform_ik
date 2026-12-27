@@ -3,11 +3,11 @@
 | 分支 | 用途 |
 | --- | --- |
 | [main](https://github.com/0X30EF9/platform_ik/tree/main) | 通用位置与速度 IK |
-| [codex/leju](https://github.com/0X30EF9/platform_ik/tree/codex/leju) | 乐聚 S 系列与 Kuavo 适配 |
-| [codex/ubtech-tianyi](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tianyi) | 优必选天轶 TY2 能力框架与仿真 |
-| [codex/ubtech-tiangong](https://github.com/0X30EF9/platform_ik/tree/codex/ubtech-tiangong) | 优必选天工 2 Pro 遥操作 |
+| [leju](https://github.com/0X30EF9/platform_ik/tree/leju) | 乐聚 S 系列与 Kuavo 适配 |
+| [ubtech-tianyi](https://github.com/0X30EF9/platform_ik/tree/ubtech-tianyi) | 优必选天轶 TY2 能力框架与仿真 |
+| [ubtech-tiangong](https://github.com/0X30EF9/platform_ik/tree/ubtech-tiangong) | 优必选天工 2 Pro 遥操作 |
 
-本分支用 `RobotConfig` 显式指定 URDF、基座、末端和关节。原先从 `ik` 导入 `leju_dual_arm_config`、`DEFAULT_URDF_PATH` 或使用 `ik.leju_lb_*` 的项目请切换到 `codex/leju`。该分支保留了拆分前的接口、模型和测试。版本 `v0.2.0` 的历史保持不变。
+本分支用 `RobotConfig` 显式指定 URDF、基座、末端和关节。原先从 `ik` 导入 `leju_dual_arm_config`、`DEFAULT_URDF_PATH` 或使用 `ik.leju_lb_*` 的项目请切换到 `leju`。该分支保留了拆分前的接口、模型和测试。版本 `v0.2.0` 的历史保持不变。
 
 ## 本地运行
 
