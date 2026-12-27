@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Platform IK</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">PLATFORM IK</div>
+      <div class="bar-sep"></div>
+
+      <label class="field-inline">
+        <span class="lbl">Robot</span>
+        <select id="robot-select"></select>
+      </label>
+
+      <div class="field-inline path-group">
+        <span class="lbl">Path</span>
+        <input id="path-input" type="text" placeholder="/path/to/robot.urdf" autocomplete="off" spellcheck="false">
+        <button id="load-path-btn" class="btn" type="button">Load</button>
+      </div>
+
+      <div class="bar-sep"></div>
+
+      <label class="field-inline">
+        <span class="lbl">Control</span>
+        <select id="control-select">
+          <option value="position">position</option>
+          <option value="velocity">velocity</option>
+          <option value="delta_position">delta_position</option>
+          <option value="trajectory">trajectory</option>
+        </select>
+      </label>
+
+      <label class="field-inline">
+        <span class="lbl">Task</span>
+        <select id="task-select">
+          <option value="pose">pose</option>
+          <option value="position_only">position_only</option>
+          <option value="axis_free">axis_free</option>
+          <option value="position_yaw">position_yaw</option>
+          <option value="orientation_only">orientation_only</option>
+        </select>
+      </label>
+
+      <div class="bar-spacer"></div>
+
+      <div class="meta-strip">
+        <span class="meta-item"><span class="lbl">DOF</span> <span id="meta-dof" class="num">-</span></span>
+        <span class="meta-item"><span class="lbl">Base</span> <span id="meta-base" class="num">-</span></span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="panel panel-left">
+        <section class="sec">
+          <div class="sec-head">
+            <span class="sec-title">EE</span>
+            <div class="sec-actions">
+              <button id="sync-ee-btn" class="btn btn-xs" type="button">Sync</button>
+            </div>
+          </div>
+          <div id="ee-tabs" class="ee-tabs"></div>
+        </section>
+
+        <section class="sec">
+          <div class="sec-head">
+            <span class="sec-title" id="target-sec-title">Target</span>
+            <div id="vel-input-toggle" class="seg-toggle hidden">
+              <button id="vel-mode-pose" class="seg-btn active" type="button">Pose</button>
+              <button id="vel-mode-twist" class="seg-btn" type="button">Twist</button>
+            </div>
+          </div>
+
+          <div id="pose-inputs" class="coord-grid">
+            <label class="coord-cell"><span class="lbl">X</span><input id="inp-x" type="number" step="1"><span class="unit">mm</span></label>
+            <label class="coord-cell"><span class="lbl">Rx</span><input id="inp-rx" type="number" step="1"><span class="unit">deg</span></label>
+            <label class="coord-cell"><span class="lbl">Y</span><input id="inp-y" type="number" step="1"><span class="unit">mm</span></label>
+            <label class="coord-cell"><span class="lbl">Ry</span><input id="inp-ry" type="number" step="1"><span class="unit">deg</span></label>
+            <label class="coord-cell"><span class="lbl">Z</span><input id="inp-z" type="number" step="1"><span class="unit">mm</span></label>
+            <label class="coord-cell"><span class="lbl">Rz</span><input id="inp-rz" type="number" step="1"><span class="unit">deg</span></label>
+          </div>
+
+          <div id="twist-inputs" class="hidden">
+            <div class="coord-grid">
+              <label class="coord-cell"><span class="lbl">Vx</span><input id="inp-vx" type="number" step="5" value="0"><span class="unit">mm/s</span></label>
+              <label class="coord-cell"><span class="lbl">Wx</span><input id="inp-wx" type="number" step="1" value="0"><span class="unit">deg/s</span></label>
+              <label class="coord-cell"><span class="lbl">Vy</span><input id="inp-vy" type="number" step="5" value="0"><span class="unit">mm/s</span></label>
+              <label class="coord-cell"><span class="lbl">Wy</span><input id="inp-wy" type="number" step="1" value="0"><span class="unit">deg/s</span></label>
+              <label class="coord-cell"><span class="lbl">Vz</span><input id="inp-vz" type="number" step="5" value="0"><span class="unit">mm/s</span></label>
+              <label class="coord-cell"><span class="lbl">Wz</span><input id="inp-wz" type="number" step="1" value="0"><span class="unit">deg/s</span></label>
+            </div>
+            <div class="row-inline mt-4">
+              <span class="lbl">Frame</span>
+              <select id="twist-frame-select">
+                <option value="base">base</option>
+                <option value="tool">tool</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="dt-row" class="row-inline mt-4 hidden">
+            <span class="lbl">dt</span>
+            <input id="inp-dt" class="num-sm" type="number" step="0.005" min="0.001" value="0.02">
+            <span class="unit">s</span>
+          </div>
+
+          <div class="action-row">
+            <button id="solve-btn" class="btn btn-primary" type="button">Solve</button>
+            <button id="run-btn" class="btn hidden" type="button">Run</button>
+            <button id="random-btn" class="btn" type="button">Random</button>
+            <button id="reset-btn" class="btn" type="button">Reset</button>
+          </div>
+        </section>
+
+        <section id="traj-sec" class="sec hidden">
+          <div class="sec-head">
+            <span class="sec-title">Trajectory</span>
+            <div class="sec-actions">
+              <button id="wp-add-btn" class="btn btn-xs" type="button">Add</button>
+              <button id="wp-clear-btn" class="btn btn-xs" type="button">Clear</button>
+            </div>
+          </div>
+
+          <div class="row-inline">
+            <span class="lbl">Profile</span>
+            <select id="traj-profile-select">
+              <option value="quintic">quintic</option>
+              <option value="trapezoidal">trapezoidal</option>
+            </select>
+            <span class="lbl">dt</span>
+            <input id="traj-dt" class="num-sm" type="number" step="0.005" min="0.005" value="0.02">
+            <span class="unit">s</span>
+          </div>
+
+          <div id="wp-list" class="wp-list"></div>
+
+          <div class="playback-bar">
+            <button id="traj-play-btn" class="btn btn-xs" type="button">Play</button>
+            <input id="traj-scrubber" type="range" min="0" max="0" step="1" value="0" disabled>
+            <span id="traj-time" class="num">0.00 / 0.00 s</span>
+          </div>
+        </section>
+
+        <section class="sec sec-readout">
+          <div class="sec-head">
+            <span class="sec-title">Readout</span>
+            <span id="out-status" class="status-text">-</span>
+          </div>
+          <table class="kv-table">
+            <tbody>
+              <tr><td class="k">ms</td><td id="out-ms" class="v num">-</td><td class="k">Iter</td><td id="out-iter" class="v num">-</td></tr>
+              <tr><td class="k">Pos Err</td><td id="out-pos-err" class="v num">-</td><td class="k">Ori Err</td><td id="out-ori-err" class="v num">-</td></tr>
+              <tr><td class="k">Margin</td><td id="out-margin" class="v num">-</td><td class="k">Clamp</td><td id="out-clamp" class="v num">-</td></tr>
+            </tbody>
+          </table>
+
+          <div class="sub-head">Current EE</div>
+          <table class="kv-table">
+            <tbody>
+              <tr><td class="k">X</td><td id="cur-x" class="v num">-</td><td class="k">Rx</td><td id="cur-rx" class="v num">-</td></tr>
+              <tr><td class="k">Y</td><td id="cur-y" class="v num">-</td><td class="k">Ry</td><td id="cur-ry" class="v num">-</td></tr>
+              <tr><td class="k">Z</td><td id="cur-z" class="v num">-</td><td class="k">Rz</td><td id="cur-rz" class="v num">-</td></tr>
+            </tbody>
+          </table>
+          <div id="out-msg" class="msg-line num"></div>
+        </section>
+      </aside>
+
+      <section class="viewport">
+        <div class="view-bar">
+          <div class="view-btns">
+            <button class="btn btn-xs" data-view="iso" type="button">ISO</button>
+            <button class="btn btn-xs" data-view="xy" type="button">XY</button>
+            <button class="btn btn-xs" data-view="xz" type="button">XZ</button>
+            <button class="btn btn-xs" data-view="yz" type="button">YZ</button>
+            <button class="btn btn-xs" data-view="fit" type="button">Fit</button>
+          </div>
+          <div id="view-coords" class="view-meta num">Az 45  El 28  D 1.80m</div>
+        </div>
+        <canvas id="canvas3d"></canvas>
+      </section>
+
+      <aside class="panel panel-right">
+        <div class="sec-head joints-head">
+          <span class="sec-title">Joints</span>
+          <span id="joints-count" class="num muted">0</span>
+        </div>
+        <div id="joints-list" class="joints-list"></div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

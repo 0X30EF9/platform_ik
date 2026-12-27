@@ -16,6 +16,7 @@
 ```sh
 python -m pip install -e ".[dev]"
 python -m unittest discover -s tests -v
+python -m ik.webui --host 127.0.0.1 --port 8765
 ```
 
 ## 从可达目标开始
