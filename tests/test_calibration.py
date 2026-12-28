@@ -194,6 +194,15 @@ class CalibrationProfileTests(unittest.TestCase):
         self.assertGreater(bad_check.max_error_px, 1.5)
 
 
+def _has_cv2_aruco() -> bool:
+    try:
+        import cv2
+        return hasattr(cv2, "aruco")
+    except ImportError:
+        return False
+
+
+@unittest.skipUnless(_has_cv2_aruco(), "opencv-python-headless with cv2.aruco not installed")
 class RealOpenCvArucoEndToEndTests(unittest.TestCase):
     def test_aruco_sheet_and_full_6d_calibration_pipeline(self) -> None:
         """Full real-image OpenCV ArucoDetector -> PnP -> 12-param fit -> calibrated IK."""
