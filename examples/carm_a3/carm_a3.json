@@ -1,0 +1,18 @@
+{
+  "urdf_path": "carm_a3.urdf",
+  "base_frame": "base_link",
+  "end_effectors": [
+    {
+      "name": "ee",
+      "frame_name": "flange"
+    }
+  ],
+  "nominal_positions": {
+    "joint1": 0.0,
+    "joint2": 1.30,
+    "joint3": -1.00,
+    "joint4": 0.0,
+    "joint5": 1.05,
+    "joint6": 0.0
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "timestamp": "2026-12-28",
+  "robot": "CVTE CARM A3 (A3_DM86_C, firmware 1.0.260819, 6-DoF)",
+  "urdf_fk_vs_factory_controller_100_poses": {
+    "pos_error_mm_mean": 0.002971,
+    "pos_error_mm_max": 0.003864,
+    "ori_error_deg_mean": 0.000210,
+    "ori_error_deg_max": 0.000210
+  },
+  "position_ik_lm_vs_vendor_controller": {
+    "n_targets": 100,
+    "platform_ik_success_rate": "100/100 (100%)",
+    "platform_ik_latency_ms": { "median": 0.140, "p95": 0.253, "mean": 0.159 },
+    "platform_ik_max_pos_err_mm": 0.0527,
+    "platform_ik_max_ori_err_deg": 0.0056,
+    "vendor_ws_ik_50_poses": { "success": "50/50 (100%)", "median_ms": 0.98, "p95_ms": 1.18 }
+  },
+  "velocity_ik_qp_50hz_circle_planning": {
+    "trajectory": "XY Circle R=55.0 mm, z=380.0 mm, 401 steps @ 50 Hz (8.0 s)",
+    "qp_solve_latency_ms": { "median": 0.076, "p95": 0.147 },
+    "planned_pos_err_mm": { "mean": 0.8616, "max": 0.8703 },
+    "planned_ori_err_deg": { "mean": 0.0007, "max": 0.0028 },
+    "max_per_step_dq_rad": 0.0090
+  },
+  "real_hardware_50hz_execution": {
+    "n_steps": 401,
+    "actual_duration_s": 8.02,
+    "actual_rate_hz": 50.0,
+    "loop_dt_ms_median": 19.99,
+    "loop_dt_ms_p95": 20.15,
+    "path_radial_err_mm": { "mean": 0.404, "rmse": 0.429, "max": 0.698 },
+    "path_z_flatness_err_mm": { "mean": 0.085, "max": 0.358 },
+    "orientation_hold_err_deg": { "mean": 0.264, "max": 0.680 },
+    "instantaneous_tracking_err_mm": { "mean": 9.823, "max": 10.718 },
+    "lag_compensated_tracking_rmse_mm": 4.016,
+    "estimated_servo_lag_ms": 140.0
+  }
+}

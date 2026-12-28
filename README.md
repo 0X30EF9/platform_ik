@@ -68,3 +68,20 @@ traj = controller.step(mode=ControlMode.TRAJECTORY, waypoints=[target])
 - `python -m ik.webui` 提供极简 CAD 工程界面，支持 7 类预设机型与本地 URDF/JSON 加载、碰撞胶囊与工作空间障碍物（`none`/`box`/`table`）3D 线框显示，以及一键自然避障规划与 60 FPS 回放。
 - 数值求解通过仅表示满足请求的运动学约束。碰撞、执行时序、传感器标定和设备限幅由调用层检查。本分支没有设备通信入口。
 - 分支维护规则见 [AGENTS.md](AGENTS.md)。
+
+## 真机验证：CVTE CARM A3（6 轴协作臂）
+
+已在真实 6 轴协作机械臂 **CVTE CARM A3**（`A3_DM86_C`，固件 `1.0.260819`）上完成从运动学反解校验到 **50 Hz 连续笛卡尔轨迹实机流式执行** 的端到端验证（完整配置文件、100 点真机控制器 FK 真值样本与实测 JSON 见 [`examples/carm_a3/`](examples/carm_a3/)）：
+
+| 验证项目 | 实测指标 | 对比 / 说明 |
+| :--- | :--- | :--- |
+| **URDF 运动学核验**（100 组随机位姿 vs 原厂 `forward_kine`） | 位置均值 **`0.0030 mm`**（最大 `0.0039 mm`）；姿态 **`0.0002°`** | 解析参数与控制器内部运动学一致至微米级 |
+| **`GeneralPositionIK` (LM)**（100 组真机可达目标） | **`100/100`** 通过，中位 **`0.140 ms`**（P95 `0.253 ms`），最大误差 `0.053 mm / 0.0056°` | 较原厂 WebSocket `inverse_kine`（中位 `0.98 ms`）快 **`7.0×`** |
+| **`GeneralVelocityIK` (QP)** 50 Hz 空间圆规划（401 步，`R=55 mm, z=380 mm`） | 中位 **`0.076 ms`**（P95 `0.147 ms`），单步最大增量 `0.009 rad` | 满足 > 500 Hz 实时闭环控制预算 |
+| **真机 50 Hz `track_joint` 连续轨迹执行**（8.02 s，401 步） | 实测频率 **`50.00 Hz`**（周期 P95 `20.15 ms`）；圆轨迹径向误差均值 **`0.404 mm`**（RMSE `0.429 mm`）；Z 平面度均值 **`0.085 mm`**（最大 `0.358 mm`）；末端姿态保持均值 **`0.264°`** | 原始实测报告见 [`examples/carm_a3/real_hardware_validation.json`](examples/carm_a3/real_hardware_validation.json) |
+
+无真机环境下可直接复现 100 点 FK 核验与 LM/QP 基准：
+
+```sh
+python examples/carm_a3/bench_carm_a3.py
+```
