@@ -14,7 +14,7 @@ import pinocchio as pin
 
 from .calibration.profile import CalibrationProfile
 from .config import LineTrackingConfig, PositionIKConfig, RobotConfig, VelocityIKConfig
-from .kinematics import RobotKinematics
+from .kinematics import RobotKinematics, base_yaw_residual_and_jac
 from .position_ik import GeneralPositionIK
 from .types import IKResult, Pose, Twist, VelocityResult
 from .velocity_ik import GeneralVelocityIK
@@ -1431,8 +1431,7 @@ class UniversalIKController:
             elif eff_mode == "orientation_only":
                 e_p = np.zeros(3, dtype=float)
             elif eff_mode == "position_yaw":
-                r_err = target.rotation @ cur.rotation.T
-                yaw_err = math.atan2(float(r_err[1, 0]), float(r_err[0, 0]))
+                yaw_err, _ = base_yaw_residual_and_jac(cur.rotation, target.rotation)
                 e_r = np.array([0.0, 0.0, yaw_err], dtype=float)
 
             lin = spec.servo_pos_gain * e_p
@@ -1463,14 +1462,21 @@ class UniversalIKController:
         q_eval: np.ndarray,
         ee_names: Sequence[str],
         dq_repel: np.ndarray,
+        *,
+        task_mode: str | Mapping[str, str] | None = None,
+        task_weights: Sequence[float] | Mapping[str, Sequence[float]] | None = None,
+        tool_mounts: Mapping[str, tuple[np.ndarray, np.ndarray]] | None = None,
+        frames_by_ee: Mapping[str, str] | None = None,
     ) -> np.ndarray:
-        """Project collision repulsion gradient into exact task nullspace of commanded EEs."""
+        """Project collision repulsion gradient into exact active-task nullspace of commanded EEs."""
         kin = self.kinematics
         data = kin.get_data()
         pin.computeJointJacobians(kin.model, data, q_eval)
         pin.updateFramePlacements(kin.model, data)
 
         ee_set = set(ee_names)
+        task_specs = self.velocity_ik._resolve_task_specs(tuple(ee_names), task_mode, task_weights)
+        zero3 = np.zeros(3, dtype=float)
         dq_null = np.zeros(kin.nq, dtype=float)
         joint_scales = np.where(
             kin.prismatic_mask,
@@ -1484,8 +1490,20 @@ class UniversalIKController:
             q_idx, v_idx = self.position_ik._group_joint_indices(tuple(group_ees))
             jac_blocks = []
             for name in group_ees:
-                _, j_ee = kin.pose_and_jacobian_in_base(
-                    q_eval, name, precomputed_data=data, v_indices=v_idx
+                frame = "base" if frames_by_ee is None else frames_by_ee.get(name, "base")
+                j_ee, _ = self.velocity_ik._build_ee_task_rows(
+                    kin.model,
+                    data,
+                    kin.base_frame_id,
+                    kin.ee_frame_ids[name],
+                    v_idx,
+                    base_is_moving=kin._base_is_moving,
+                    base_is_identity_rot=kin._base_is_identity_rot,
+                    twist=Twist((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), frame=frame),
+                    lin=zero3,
+                    ang=zero3,
+                    spec=task_specs[name],
+                    tool_mount=None if tool_mounts is None else tool_mounts.get(name),
                 )
                 jac_blocks.append(j_ee)
             jac = jac_blocks[0] if len(jac_blocks) == 1 else np.vstack(jac_blocks)
@@ -1694,6 +1712,14 @@ class UniversalIKController:
             vel_kwargs["prev_dq"] = self.kinematics.q_to_dict(self.safety.v)
             vel_kwargs.setdefault("dt", step_dt)
 
+        tool_mounts: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+        if cal is not None:
+            tool_mounts = {
+                ee: (arm.tool_translation, arm.mount_rotation())
+                for ee, arm in cal.arms.items()
+            }
+            vel_kwargs.setdefault("tool_mounts", tool_mounts)
+
         vel_res = self.velocity_ik.solve(pos_dict, cmd_twists, **vel_kwargs)
         if vel_res.success:
             v_des = np.zeros(self.kinematics.nq, dtype=float)
@@ -1716,7 +1742,13 @@ class UniversalIKController:
                     )
                     if float(np.linalg.norm(dq_repel)) > 1e-8:
                         dq_repel_null = self._project_repulsion_nullspace(
-                            q_eval, tuple(cmd_twists.keys()), dq_repel
+                            q_eval,
+                            tuple(cmd_twists.keys()),
+                            dq_repel,
+                            task_mode=solver_kwargs.get("task_mode"),
+                            task_weights=solver_kwargs.get("task_weights"),
+                            tool_mounts=tool_mounts,
+                            frames_by_ee={k: tw.frame for k, tw in cmd_twists.items()},
                         )
                         max_repel = 0.5 * self.safety.max_velocities
                         v_des = v_des + np.clip(dq_repel_null, -max_repel, max_repel)

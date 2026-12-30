@@ -686,26 +686,29 @@ def _box_box_signed_distance(
     """Exact OBB-OBB signed distance via SAT (penetrating) + vertex/edge enumeration (separated)."""
     t_vec = c_b - c_a
 
-    # Test 15 SAT axes.
-    axes: list[np.ndarray] = [
-        r_a[:, 0],
-        r_a[:, 1],
-        r_a[:, 2],
-        r_b[:, 0],
-        r_b[:, 1],
-        r_b[:, 2],
+    # Test 15 SAT axes, tagging each axis as ('face_a', i), ('face_b', j), or ('edge', i, j).
+    axes_tagged: list[tuple[np.ndarray, str, int, int]] = [
+        (r_a[:, 0], "face_a", 0, -1),
+        (r_a[:, 1], "face_a", 1, -1),
+        (r_a[:, 2], "face_a", 2, -1),
+        (r_b[:, 0], "face_b", -1, 0),
+        (r_b[:, 1], "face_b", -1, 1),
+        (r_b[:, 2], "face_b", -1, 2),
     ]
     for i in range(3):
         for j in range(3):
             ax = np.cross(r_a[:, i], r_b[:, j])
             nrm = float(np.linalg.norm(ax))
             if nrm > 1e-9:
-                axes.append(ax / nrm)
+                axes_tagged.append((ax / nrm, "edge", i, j))
 
     separated = False
     min_overlap = float("inf")
     best_axis = np.array([0.0, 0.0, 1.0], dtype=float)
-    for ax in axes:
+    best_kind = "face_a"
+    best_i = 2
+    best_j = -1
+    for ax, kind, ai, bj in axes_tagged:
         proj_a = float(np.sum(he_a * np.abs(r_a.T @ ax)))
         proj_b = float(np.sum(he_b * np.abs(r_b.T @ ax)))
         center_dist = float(np.dot(t_vec, ax))
@@ -716,14 +719,53 @@ def _box_box_signed_distance(
         if overlap < min_overlap:
             min_overlap = overlap
             best_axis = ax if center_dist >= 0.0 else -ax
+            best_kind = kind
+            best_i = ai
+            best_j = bj
 
     if not separated:
         # Penetrating: best_axis points from A toward B; moving A along -best_axis
         # or B along +best_axis increases distance.
+        if best_kind == "edge":
+            # Compute closest points along the two contacting support edges rather
+            # than arbitrary box corners (which flip discontinuously on 1e-16 noise
+            # because r_a[:, best_i] and r_b[:, best_j] are orthogonal to best_axis).
+            proj_a_v = r_a.T @ best_axis
+            proj_b_v = r_b.T @ best_axis
+            mid_a = c_a.copy()
+            for k in range(3):
+                if k != best_i:
+                    mid_a = mid_a + (1.0 if proj_a_v[k] >= 0.0 else -1.0) * he_a[k] * r_a[:, k]
+            mid_b = c_b.copy()
+            for k in range(3):
+                if k != best_j:
+                    mid_b = mid_b + (-1.0 if proj_b_v[k] >= 0.0 else 1.0) * he_b[k] * r_b[:, k]
+            ea0 = mid_a - he_a[best_i] * r_a[:, best_i]
+            ea1 = mid_a + he_a[best_i] * r_a[:, best_i]
+            eb0 = mid_b - he_b[best_j] * r_b[:, best_j]
+            eb1 = mid_b + he_b[best_j] * r_b[:, best_j]
+            _, ca_arr, cb_arr = _batch_segment_segment_distance(
+                ea0[None, :], ea1[None, :], eb0[None, :], eb1[None, :]
+            )
+            return -min_overlap, ca_arr[0], cb_arr[0], best_axis
+
+        if best_kind == "face_a":
+            # Deepest support vertex of B projected onto the contacting face of A.
+            sb = np.where((r_b.T @ best_axis) >= 0.0, -1.0, 1.0)
+            pt_b = c_b + r_b @ (sb * he_b)
+            local_b_in_a = r_a.T @ (pt_b - c_a)
+            local_a = np.clip(local_b_in_a, -he_a, he_a)
+            local_a[best_i] = he_a[best_i] if float(np.dot(r_a[:, best_i], best_axis)) >= 0.0 else -he_a[best_i]
+            pt_a = c_a + r_a @ local_a
+            return -min_overlap, pt_a, pt_b, best_axis
+
+        # best_kind == "face_b": deepest support vertex of A projected onto face of B.
         sa = np.where((r_a.T @ best_axis) >= 0.0, 1.0, -1.0)
-        sb = np.where((r_b.T @ best_axis) >= 0.0, -1.0, 1.0)
         pt_a = c_a + r_a @ (sa * he_a)
-        pt_b = c_b + r_b @ (sb * he_b)
+        local_a_in_b = r_b.T @ (pt_a - c_b)
+        local_b = np.clip(local_a_in_b, -he_b, he_b)
+        local_b[best_j] = -he_b[best_j] if float(np.dot(r_b[:, best_j], best_axis)) >= 0.0 else he_b[best_j]
+        pt_b = c_b + r_b @ local_b
         return -min_overlap, pt_a, pt_b, best_axis
 
     # Separated: closest pair is realized by (vertex of A, B), (A, vertex of B), or (edge of A, edge of B).
@@ -1624,21 +1666,17 @@ class CollisionModel:
             w_p0 = scene.cs_local_p0.copy()
             w_p1 = scene.cs_local_p1.copy()
             slots = scene.cs_fid_slots
-            p0_zero = scene.cs_p0_is_zero
-            is_sph = scene.cs_is_sphere
-            for k in range(n_cs):
-                s = slots[k]
-                if s >= 0:
-                    r_mat = slot_rot[s]
-                    t_vec = slot_pos[s]
-                    if p0_zero[k]:
-                        w_p0[k] = t_vec
-                    else:
-                        w_p0[k] = r_mat @ w_p0[k] + t_vec
-                    if is_sph[k]:
-                        w_p1[k] = w_p0[k]
-                    else:
-                        w_p1[k] = r_mat @ w_p1[k] + t_vec
+            if len(slot_rot) > 0:
+                slot_rot_arr = np.asarray(slot_rot, dtype=float)
+                slot_pos_arr = np.asarray(slot_pos, dtype=float)
+                slots_arr = np.asarray(slots, dtype=int)
+                moving = slots_arr >= 0
+                if np.any(moving):
+                    m_slots = slots_arr[moving]
+                    r_m = slot_rot_arr[m_slots]
+                    t_m = slot_pos_arr[m_slots]
+                    w_p0[moving] = np.einsum("ijk,ik->ij", r_m, w_p0[moving]) + t_m
+                    w_p1[moving] = np.einsum("ijk,ik->ij", r_m, w_p1[moving]) + t_m
         else:
             w_p0 = np.empty((0, 3), dtype=float)
             w_p1 = np.empty((0, 3), dtype=float)
@@ -2096,6 +2134,105 @@ class CollisionModel:
         pin.updateFramePlacements(kin.model, data)
         return self._pair_distance_jacobian_from_data(data, self._scene, pair, q_arr=q_arr)
 
+    def _active_pairs_below(
+        self,
+        q_arr: np.ndarray,
+        scene: _CompiledScene,
+        threshold_m: float,
+        *,
+        data: pin.Data | None = None,
+    ) -> list[CollisionPairDistance]:
+        """Fast threshold-filtered pair query constructing dataclasses only for pairs < threshold_m."""
+        if not scene.active_pair_names:
+            return []
+        w_p0, w_p1, w_boxes = self._compute_world_geometry(q_arr, scene, data=data)
+        all_bodies = scene.all_bodies
+        active: list[CollisionPairDistance] = []
+
+        if scene.cs_pair_a.size > 0:
+            ia = scene.cs_pair_a
+            ib = scene.cs_pair_b
+            p0a = w_p0[ia]
+            p1a = w_p1[ia]
+            p0b = w_p0[ib]
+            p1b = w_p1[ib]
+            seg_dists, ca, cb = _batch_segment_segment_distance(p0a, p1a, p0b, p1b)
+            signed_dists = seg_dists - scene.cs_pair_sum_r
+            hit_idx = np.flatnonzero(signed_dists < threshold_m)
+            if hit_idx.size > 0:
+                names_a = scene.cs_pair_name_a
+                names_b = scene.cs_pair_name_b
+                ra = scene.cs_pair_ra
+                rb = scene.cs_pair_rb
+                for k in hit_idx.tolist():
+                    sd_seg = float(seg_dists[k])
+                    if sd_seg > _EPS:
+                        n = (cb[k] - ca[k]) / sd_seg
+                    else:
+                        n = _fallback_unit_normal(p1a[k] - p0a[k], p1b[k] - p0b[k])
+                    active.append(
+                        CollisionPairDistance(
+                            names_a[k],
+                            names_b[k],
+                            float(signed_dists[k]),
+                            ca[k] + ra[k] * n,
+                            cb[k] - rb[k] * n,
+                            n,
+                        )
+                    )
+
+        for cs_idx, box_idx, body_a_idx, body_b_idx, box_is_first in scene.cb_pairs:
+            bc, bhe, brot = w_boxes[box_idx]
+            sd, pt_seg, pt_box, n_seg_to_box = segment_box_signed_distance(
+                w_p0[cs_idx], w_p1[cs_idx], bc, bhe, brot
+            )
+            rad = float(scene.cs_radii[cs_idx])
+            dist = sd - rad
+            if dist < threshold_m:
+                pt_cap_surf = pt_seg + rad * n_seg_to_box
+                if not box_is_first:
+                    active.append(
+                        CollisionPairDistance(
+                            body_a=all_bodies[body_a_idx].name,
+                            body_b=all_bodies[body_b_idx].name,
+                            distance_m=float(dist),
+                            point_a=pt_cap_surf,
+                            point_b=pt_box,
+                            normal_a_to_b=n_seg_to_box,
+                        )
+                    )
+                else:
+                    active.append(
+                        CollisionPairDistance(
+                            body_a=all_bodies[body_a_idx].name,
+                            body_b=all_bodies[body_b_idx].name,
+                            distance_m=float(dist),
+                            point_a=pt_box,
+                            point_b=pt_cap_surf,
+                            normal_a_to_b=-n_seg_to_box,
+                        )
+                    )
+
+        for b_a, b_b, body_a_idx, body_b_idx in scene.bb_pairs:
+            ca, hea, ra = w_boxes[b_a]
+            cb, heb, rb = w_boxes[b_b]
+            sd, pt_a, pt_b, n_ab = _box_box_signed_distance(ca, hea, ra, cb, heb, rb)
+            if sd < threshold_m:
+                active.append(
+                    CollisionPairDistance(
+                        body_a=all_bodies[body_a_idx].name,
+                        body_b=all_bodies[body_b_idx].name,
+                        distance_m=float(sd),
+                        point_a=pt_a,
+                        point_b=pt_b,
+                        normal_a_to_b=n_ab,
+                    )
+                )
+
+        if len(active) > 1:
+            active.sort(key=lambda item: item.distance_m)
+        return active
+
     def active_distance_jacobians(
         self,
         q: Sequence[float] | np.ndarray,
@@ -2105,8 +2242,7 @@ class CollisionModel:
         """Return (pair, d(distance_m)/dq) for all active pairs with distance_m < threshold_m."""
         q_arr = self._validate_q(q)
         scene = self._scene
-        report = self.check(q_arr)
-        active = [p for p in report.pairs if p.distance_m < float(threshold_m)]
+        active = self._active_pairs_below(q_arr, scene, float(threshold_m))
         if not active:
             return []
 
@@ -2130,13 +2266,34 @@ class CollisionModel:
         d0 = float(influence_distance_m)
         if d0 <= 0.0:
             raise ValueError("influence_distance_m must be > 0")
-        report = self.check(q)
+        q_arr = self._validate_q(q)
+        scene = self._scene
+        if not scene.active_pair_names:
+            return 0.0
+        w_p0, w_p1, w_boxes = self._compute_world_geometry(q_arr, scene)
         total = 0.0
-        for pair in report.pairs:
-            if pair.distance_m >= d0:
-                break  # pairs are sorted ascending
-            diff = d0 - pair.distance_m
-            total += diff * diff
+        if scene.cs_pair_a.size > 0:
+            seg_dists, _, _ = _batch_segment_segment_distance(
+                w_p0[scene.cs_pair_a], w_p1[scene.cs_pair_a],
+                w_p0[scene.cs_pair_b], w_p1[scene.cs_pair_b],
+            )
+            pen = d0 - (seg_dists - scene.cs_pair_sum_r)
+            active_pen = pen[pen > 0.0]
+            if active_pen.size > 0:
+                total += float(np.dot(active_pen, active_pen))
+        for cs_idx, box_idx, _, _, _ in scene.cb_pairs:
+            bc, bhe, brot = w_boxes[box_idx]
+            sd, _, _, _ = segment_box_signed_distance(w_p0[cs_idx], w_p1[cs_idx], bc, bhe, brot)
+            diff = d0 - (sd - float(scene.cs_radii[cs_idx]))
+            if diff > 0.0:
+                total += diff * diff
+        for b_a, b_b, _, _ in scene.bb_pairs:
+            ca, hea, ra = w_boxes[b_a]
+            cb, heb, rb = w_boxes[b_b]
+            sd, _, _, _ = _box_box_signed_distance(ca, hea, ra, cb, heb, rb)
+            diff = d0 - sd
+            if diff > 0.0:
+                total += diff * diff
         return 0.5 * float(gain) * total
 
     def repulsion_gradient(
@@ -2157,11 +2314,12 @@ class CollisionModel:
         if d0 <= 0.0:
             raise ValueError("influence_distance_m must be > 0")
         g_scale = float(gain)
+        if g_scale == 0.0:
+            return np.zeros(self._kinematics.nq, dtype=float)
         scene = self._scene
 
-        report = self.check(q_arr)
-        active = [p for p in report.pairs if p.distance_m < d0]
-        if not active or g_scale == 0.0:
+        active = self._active_pairs_below(q_arr, scene, d0)
+        if not active:
             return np.zeros(self._kinematics.nq, dtype=float)
 
         kin = self._kinematics

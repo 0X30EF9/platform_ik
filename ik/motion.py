@@ -411,22 +411,48 @@ class NaturalMotionPlanner:
                 raise ValueError(f"{name} must be a finite vector of length {kin.nq}")
         return np.clip(arr, lo, hi)
 
+    def _full_turn_mask(self) -> np.ndarray:
+        kin = self.kinematics
+        if not self.position_ik.ik_config.wrap_full_turn_joints:
+            return np.zeros(kin.nq, dtype=bool)
+        lo, hi = self._effective_limits()
+        return (~kin.continuous_mask) & kin.revolute_mask & (hi - lo >= math.tau - 1e-6)
+
     def _unwrap_toward(self, q: np.ndarray, q_ref: np.ndarray) -> np.ndarray:
         kin = self.kinematics
-        if not np.any(kin.continuous_mask):
+        full_turn = self._full_turn_mask()
+        if not (np.any(kin.continuous_mask) or np.any(full_turn)):
             return q.copy()
         out = q.copy()
         for j in np.flatnonzero(kin.continuous_mask):
             out[j] = q_ref[j] + math.remainder(out[j] - q_ref[j], math.tau)
+        if np.any(full_turn):
+            lo, hi = self._effective_limits()
+            for j in np.flatnonzero(full_turn):
+                cand = q_ref[j] + math.remainder(out[j] - q_ref[j], math.tau)
+                if cand < lo[j] and cand + math.tau <= hi[j]:
+                    cand += math.tau
+                elif cand > hi[j] and cand - math.tau >= lo[j]:
+                    cand -= math.tau
+                if lo[j] <= cand <= hi[j]:
+                    out[j] = cand
         return out
 
     def _joint_delta(self, q_a: np.ndarray, q_b: np.ndarray) -> np.ndarray:
         diff = q_a - q_b
         kin = self.kinematics
-        if np.any(kin.continuous_mask):
+        full_turn = self._full_turn_mask()
+        if np.any(kin.continuous_mask) or np.any(full_turn):
             diff = diff.copy()
             for j in np.flatnonzero(kin.continuous_mask):
                 diff[j] = math.remainder(diff[j], math.tau)
+            if np.any(full_turn):
+                lo, hi = self._effective_limits()
+                for j in np.flatnonzero(full_turn):
+                    # Only report wrapped mod-2pi distance when the shifted branch is reachable inside limits.
+                    cand = q_b[j] + math.remainder(q_a[j] - q_b[j], math.tau)
+                    if lo[j] <= cand <= hi[j]:
+                        diff[j] = cand - q_b[j]
         return diff / self._joint_scales
 
     def _resolve_dynamic_limits(
@@ -923,6 +949,69 @@ class NaturalMotionPlanner:
         else:
             validator = user_validator
 
+        # Warm-start fast path for smooth streaming / tracking steps (e.g. 50Hz control):
+        # if a single primary LM solve from q_init already converges with a small step,
+        # comfortable joint-limit margin, and clearance beyond influence distance, skip
+        # expensive multi-start diversity search and nullspace polish.
+        fast_step_thresh = 0.18
+        safe_clr_thresh = eff_margin + 0.015
+        if max_candidates is None:
+            fast_kwargs = dict(solver_kwargs)
+            fast_kwargs["diversity"] = False
+            fast_kwargs["max_restarts"] = 0
+            fast_kwargs["max_candidates"] = 1
+            fast_kwargs.setdefault("rng_seed", cfg.rng_seed)
+            if self.calibration is not None:
+                raw_fast = self.position_ik.solve_calibrated(
+                    target_poses,
+                    self.calibration,
+                    q_init=q_init_vec,
+                    validator=validator,
+                    **fast_kwargs,
+                )
+            else:
+                raw_fast = self.position_ik.solve(
+                    target_poses,
+                    q_init=q_init_vec,
+                    validator=validator,
+                    **fast_kwargs,
+                )
+            if raw_fast.success and np.isfinite(raw_fast.q).all():
+                q_fast_act = (
+                    self.calibration.measured_to_actual_q(raw_fast.q, kin)
+                    if self.calibration is not None
+                    else raw_fast.q.copy()
+                )
+                delta_fast = self._joint_delta(q_fast_act, q_init_actual)
+                step_fast = float(np.max(np.abs(delta_fast[active_idx]))) if active_idx.size else 0.0
+                if step_fast <= fast_step_thresh and raw_fast.min_limit_margin >= 0.15:
+                    fast_clr = (
+                        self.collision_model.min_clearance(q_fast_act)
+                        if (use_collision and self.collision_model is not None)
+                        else math.inf
+                    )
+                    if (not use_collision) or fast_clr >= safe_clr_thresh:
+                        q_fast_out = raw_fast.q.copy()
+                        if self.calibration is None:
+                            lo_eff, hi_eff = self._effective_limits()
+                            q_fast_out = np.clip(self._unwrap_toward(q_fast_out, q_init_vec), lo_eff, hi_eff)
+                        fast_cost = cfg.continuity_weight * float(np.dot(delta_fast[active_idx], delta_fast[active_idx]))
+                        return NaturalIKResult(
+                            success=True,
+                            q=q_fast_out,
+                            joint_positions=kin.q_to_dict(q_fast_out),
+                            position_errors=dict(raw_fast.position_errors),
+                            orientation_errors=dict(raw_fast.orientation_errors),
+                            min_clearance_m=float(fast_clr),
+                            in_collision=False,
+                            natural_cost=float(fast_cost),
+                            candidates_evaluated=1,
+                            solve_time_s=time.perf_counter() - t0,
+                            message="converged (natural warm-start fast path)",
+                            ik_result=raw_fast,
+                            collision_report=None,
+                        )
+
         call_kwargs = dict(solver_kwargs)
         call_kwargs["diversity"] = True
         call_kwargs["max_candidates"] = n_cands
@@ -1184,30 +1273,41 @@ class NaturalMotionPlanner:
         step_m = cfg.path_check_step_m
         d_infl = max(eff_margin + 0.04, cfg.clearance_influence_m)
 
-        # Trees stored as (nodes_list, parent_index_list, sub_coords_array).
+        # Trees stored as (nodes_list, parent_index_list) plus vectorized scaled sub-coord buffers.
         nodes_a: list[np.ndarray] = [q_start.copy()]
         parents_a: list[int] = [-1]
         nodes_b: list[np.ndarray] = [q_goal.copy()]
         parents_b: list[int] = [-1]
 
+        inv_scales = 1.0 / scales
+        init_cap = max(64, max_iters + 32)
+        sub_a = np.empty((init_cap, sample_idx.size), dtype=float)
+        sub_b = np.empty((init_cap, sample_idx.size), dtype=float)
+        sub_a[0] = q_start[sample_idx] * inv_scales
+        sub_b[0] = q_goal[sample_idx] * inv_scales
+        count_a = 1
+        count_b = 1
+
         q_mid = 0.5 * (q_start + q_goal)
         span_sub = np.maximum(0.6, np.abs(q_goal[sample_idx] - q_start[sample_idx]) * 0.75)
 
         def _dist(qa: np.ndarray, qb: np.ndarray) -> float:
-            d = (qa[sample_idx] - qb[sample_idx]) / scales
+            d = (qa[sample_idx] - qb[sample_idx]) * inv_scales
             return float(np.linalg.norm(d))
 
-        def _nearest_index(nodes: Sequence[np.ndarray], q_target: np.ndarray) -> int:
-            t_sub = q_target[sample_idx]
-            best_i = 0
-            best_d2 = math.inf
-            for i, node in enumerate(nodes):
-                diff = (node[sample_idx] - t_sub) / scales
-                d2 = float(np.dot(diff, diff))
-                if d2 < best_d2:
-                    best_d2 = d2
-                    best_i = i
-            return best_i
+        def _append_sub(buf: np.ndarray, count: int, q_vec: np.ndarray) -> tuple[np.ndarray, int]:
+            if count >= buf.shape[0]:
+                grown = np.empty((buf.shape[0] * 2, buf.shape[1]), dtype=float)
+                grown[:count] = buf[:count]
+                buf = grown
+            buf[count] = q_vec[sample_idx] * inv_scales
+            return buf, count + 1
+
+        def _nearest_index(sub_buf: np.ndarray, count: int, q_target: np.ndarray) -> int:
+            t_scaled = q_target[sample_idx] * inv_scales
+            diff = sub_buf[:count] - t_scaled
+            d2 = np.einsum("ij,ij->i", diff, diff)
+            return int(np.argmin(d2))
 
         def _steer(q_from: np.ndarray, q_to: np.ndarray) -> tuple[np.ndarray, bool]:
             diff_sub = (q_to[sample_idx] - q_from[sample_idx]) / scales
@@ -1301,16 +1401,17 @@ class NaturalMotionPlanner:
         swapped = False
         for _ in range(max_iters):
             q_rand = _sample_q(nodes_b)
-            near_a = _nearest_index(nodes_a, q_rand)
+            near_a = _nearest_index(sub_a, count_a, q_rand)
             q_new, _ = _steer(nodes_a[near_a], q_rand)
 
             if _edge_valid(nodes_a[near_a], q_new):
                 idx_a = len(nodes_a)
                 nodes_a.append(q_new)
                 parents_a.append(near_a)
+                sub_a, count_a = _append_sub(sub_a, count_a, q_new)
 
                 # RRT-Connect greedy connect from tree B toward q_new.
-                near_b = _nearest_index(nodes_b, q_new)
+                near_b = _nearest_index(sub_b, count_b, q_new)
                 cur_b_idx = near_b
                 for _ in range(32):
                     q_step, reached = _steer(nodes_b[cur_b_idx], q_new)
@@ -1319,6 +1420,7 @@ class NaturalMotionPlanner:
                     new_b_idx = len(nodes_b)
                     nodes_b.append(q_step)
                     parents_b.append(cur_b_idx)
+                    sub_b, count_b = _append_sub(sub_b, count_b, q_step)
                     cur_b_idx = new_b_idx
                     if reached:
                         return _extract_path(
@@ -1328,6 +1430,8 @@ class NaturalMotionPlanner:
             # Alternate trees for balanced bidirectional growth.
             nodes_a, nodes_b = nodes_b, nodes_a
             parents_a, parents_b = parents_b, parents_a
+            sub_a, sub_b = sub_b, sub_a
+            count_a, count_b = count_b, count_a
             swapped = not swapped
 
         return None
@@ -1816,6 +1920,7 @@ class NaturalMotionPlanner:
         max_acc: float | Mapping[str, float] | Sequence[float] | np.ndarray | None = None,
         max_jerk: float | Mapping[str, float] | Sequence[float] | np.ndarray | None = None,
         rng_seed: int | None = None,
+        stop_at_waypoints: bool = False,
         **solver_kwargs: Any,
     ) -> MotionPlanResult:
         """End-to-end collision-free natural IK -> path detour -> C2 minimum-jerk trajectory."""
@@ -1930,7 +2035,7 @@ class NaturalMotionPlanner:
                 ik_results=tuple(ik_results),
             )
 
-        t_offset = 0.0
+        leg_paths: list[list[np.ndarray]] = []
         for leg_idx in range(len(goal_knots) - 1):
             leg_start = goal_knots[leg_idx]
             leg_goal = goal_knots[leg_idx + 1]
@@ -1969,40 +2074,57 @@ class NaturalMotionPlanner:
 
             if len(leg_path) > 2:
                 detour_used = True
+            leg_paths.append(leg_path)
             all_waypoints.extend(w.copy() for w in leg_path[1:])
 
-            leg_pts = self.parameterize_minimum_jerk(
-                leg_path,
-                dt=dt_val,
-                max_vel=v_lim,
-                max_acc=a_lim,
-                max_jerk=j_lim,
-                collision_model=cm,
-                margin=eff_margin,
-            )
-            if leg_idx == 0:
-                all_points.extend(leg_pts)
-            else:
-                for pt in leg_pts[1:]:
-                    all_points.append(
-                        TrajectoryPoint(
-                            time_s=float(t_offset + pt.time_s),
-                            q=pt.q,
-                            qd=pt.qd,
-                            qdd=pt.qdd,
-                            joint_positions=pt.joint_positions,
-                            joint_velocities=pt.joint_velocities,
-                            joint_accelerations=pt.joint_accelerations,
-                            driver_positions=pt.driver_positions,
-                            driver_velocities=pt.driver_velocities,
-                            driver_accelerations=pt.driver_accelerations,
-                            driver_by_name=pt.driver_by_name,
-                            driver_by_motor_id=pt.driver_by_motor_id,
-                            driver_groups=pt.driver_groups,
+        if stop_at_waypoints or len(leg_paths) == 1:
+            t_offset = 0.0
+            for leg_idx, leg_path in enumerate(leg_paths):
+                leg_pts = self.parameterize_minimum_jerk(
+                    leg_path,
+                    dt=dt_val,
+                    max_vel=v_lim,
+                    max_acc=a_lim,
+                    max_jerk=j_lim,
+                    collision_model=cm,
+                    margin=eff_margin,
+                )
+                if leg_idx == 0:
+                    all_points.extend(leg_pts)
+                else:
+                    for pt in leg_pts[1:]:
+                        all_points.append(
+                            TrajectoryPoint(
+                                time_s=float(t_offset + pt.time_s),
+                                q=pt.q,
+                                qd=pt.qd,
+                                qdd=pt.qdd,
+                                joint_positions=pt.joint_positions,
+                                joint_velocities=pt.joint_velocities,
+                                joint_accelerations=pt.joint_accelerations,
+                                driver_positions=pt.driver_positions,
+                                driver_velocities=pt.driver_velocities,
+                                driver_accelerations=pt.driver_accelerations,
+                                driver_by_name=pt.driver_by_name,
+                                driver_by_motor_id=pt.driver_by_motor_id,
+                                driver_groups=pt.driver_groups,
+                            )
                         )
-                    )
-            if all_points:
-                t_offset = all_points[-1].time_s
+                if all_points:
+                    t_offset = all_points[-1].time_s
+        else:
+            # Blend continuously across intermediate waypoints with a single C2 minimum-jerk curve.
+            all_points.extend(
+                self.parameterize_minimum_jerk(
+                    all_waypoints,
+                    dt=dt_val,
+                    max_vel=v_lim,
+                    max_acc=a_lim,
+                    max_jerk=j_lim,
+                    collision_model=cm,
+                    margin=eff_margin,
+                )
+            )
 
         # Final dense collision verification and dynamics ratio report.
         min_clearance_m = math.inf

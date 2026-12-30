@@ -23,7 +23,7 @@ import pinocchio as pin
 from ..collision import Box, CollisionBody, CollisionModel
 from ..config import PositionIKConfig, RobotConfig, TASK_MODES, VelocityIKConfig, validate_task_mode
 from ..control import ControlMode, RobotControlSpec, UniversalIKController
-from ..kinematics import RobotKinematics
+from ..kinematics import RobotKinematics, base_yaw_residual_and_jac
 from ..motion import NaturalMotionConfig, NaturalMotionPlanner
 from ..profiles import RobotProfile, infer_profile_from_urdf
 from ..types import Pose, Twist
@@ -560,18 +560,19 @@ class WebUISession:
                         profile = RobotProfile.from_json(file_path)
                     else:
                         rcfg = RobotConfig.from_json(file_path)
-                        kin_probe = RobotKinematics(rcfg, strict_urdf_check=False)
-                        is_redundant = max((len(v) for v in kin_probe.ee_joint_names.values()), default=0) >= 7
-                        profile = RobotProfile(
+                        inferred = infer_profile_from_urdf(
+                            rcfg.urdf_path,
                             name=file_path.stem,
-                            morphology="custom",
+                            base_frame=rcfg.base_frame,
+                            ee_frames={ee.name: ee.frame_name for ee in rcfg.end_effectors},
+                            task_mode=task_mode or rcfg.end_effectors[0].task_mode,
+                            locked_joint_positions=rcfg.locked_joint_positions,
+                            nominal_positions=rcfg.nominal_positions,
+                            control_dt=0.02,
+                        )
+                        profile = replace(
+                            inferred,
                             robot_config=rcfg,
-                            position_config=PositionIKConfig(
-                                posture_weight=1e-3 if is_redundant else 1e-4,
-                                max_restarts=4 if is_redundant else 6,
-                            ),
-                            velocity_config=VelocityIKConfig(joint_velocity_scale=0.5, limit_mode="qp"),
-                            control_spec=RobotControlSpec(control_dt=0.02),
                             task_mode=task_mode or rcfg.end_effectors[0].task_mode,
                         )
                 else:
@@ -825,8 +826,8 @@ class WebUISession:
                 cos_a = float(np.clip(np.dot(cur.rotation[:, 2], tgt.rotation[:, 2]), -1.0, 1.0))
                 ori_deg = math.degrees(math.acos(cos_a))
             elif task_mode == "position_yaw":
-                r_err = tgt.rotation @ cur.rotation.T
-                ori_deg = math.degrees(abs(float(pin.log3(r_err)[2])))
+                yaw_err, _ = base_yaw_residual_and_jac(cur.rotation, tgt.rotation)
+                ori_deg = math.degrees(abs(yaw_err))
             else:
                 ori_deg = math.degrees(float(np.linalg.norm(pin.log3(tgt.rotation @ cur.rotation.T))))
 
@@ -865,12 +866,20 @@ class WebUISession:
             if mode == ControlMode.POSITION:
                 targets = self._parse_targets(raw_targets)
                 t0 = time.perf_counter()
+                safe_lo = self.controller.safety.lower_limits
+                safe_hi = self.controller.safety.upper_limits
+                has_custom_limits = bool(self.controller.control_spec.position_limits)
+                lim_kwargs: dict[str, Any] = {}
+                if has_custom_limits:
+                    lim_kwargs["lower_limits_override"] = safe_lo
+                    lim_kwargs["upper_limits_override"] = safe_hi
                 if use_collision:
                     nat_res = self.motion_planner.solve_natural_ik(
                         targets,
                         q_init=q_cur,
                         check_collision=True,
                         task_mode=task_mode,
+                        **lim_kwargs,
                     )
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
                     success = bool(nat_res.success)
@@ -886,6 +895,7 @@ class WebUISession:
                         targets,
                         q_init=q_cur,
                         task_mode=task_mode,
+                        **lim_kwargs,
                     )
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
                     success = bool(ik_res.success)
@@ -894,6 +904,7 @@ class WebUISession:
                     iters = int(ik_res.iterations)
 
                 if success:
+                    q_out = np.clip(q_out, safe_lo, safe_hi)
                     self.controller.reset(q_out)
                 dq = q_out - q_cur
                 qd = np.zeros(kin.nq, dtype=float)
@@ -1478,9 +1489,40 @@ class _IKRequestHandler(BaseHTTPRequestHandler):
         except Exception as err:  # pragma: no cover - defensive
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(err)})
 
+    def _validate_post_request_origin(self) -> tuple[HTTPStatus, str] | None:
+        """Guard local POST endpoints against cross-origin browser CSRF / DNS rebinding."""
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host")
+        if origin is not None:
+            parsed_origin = urlparse(origin)
+            origin_host = parsed_origin.hostname
+            bound_host, bound_port = self.server.server_address[:2]
+            allowed_hosts = {bound_host, "127.0.0.1", "localhost", "::1"}
+            if host:
+                allowed_hosts.add(host.split(":")[0].strip("[]"))
+            if parsed_origin.scheme not in ("http", "https") or origin_host not in allowed_hosts:
+                return HTTPStatus.FORBIDDEN, "cross-origin POST rejected"
+            if parsed_origin.port is not None and parsed_origin.port != bound_port:
+                return HTTPStatus.FORBIDDEN, "cross-origin port mismatch"
+
+        length_str = self.headers.get("Content-Length", "0")
+        try:
+            length = int(length_str)
+        except ValueError:
+            return None
+        if length > 0:
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype and ctype != "application/json":
+                return HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json"
+        return None
+
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+        guard_err = self._validate_post_request_origin()
+        if guard_err is not None:
+            self._send_json(guard_err[0], {"error": guard_err[1]})
+            return
         try:
             body = self._read_json_body()
             if path == "/api/load":

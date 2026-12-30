@@ -10,7 +10,10 @@ import threading
 
 import numpy as np
 import pinocchio as pin
+from scipy.linalg.lapack import dposv
 from scipy.optimize import lsq_linear
+
+_ORIG_LSQ_LINEAR = lsq_linear
 
 from .config import LineTrackingConfig, RobotConfig, VelocityIKConfig, resolve_task_weights
 from .kinematics import RobotKinematics
@@ -87,6 +90,10 @@ class GeneralVelocityIK:
             tuple(self._ee_configs.keys()), None, None
         )
         self._scratch_tl = threading.local()
+        self._manip_chain_cache: dict[
+            tuple[int, tuple[str, ...], tuple[str, ...]],
+            list[tuple[np.ndarray, np.ndarray, np.ndarray]],
+        ] = {}
 
         # Validate that every active joint has positive finite URDF velocity limits.
         caps = self.kinematics.velocity_limits
@@ -435,6 +442,96 @@ class GeneralVelocityIK:
         allowed = self.velocity_config.max_relative_twist_error * ref_norms + 1e-12
         return bool(np.isfinite(errors).all() and np.all(errors <= allowed))
 
+    @staticmethod
+    def _solve_box_qp_active_set(
+        h_mat: np.ndarray,
+        g_vec: np.ndarray,
+        v_low: np.ndarray,
+        v_high: np.ndarray,
+        x_init: np.ndarray,
+    ) -> np.ndarray | None:
+        """Exact primal active-set Cholesky solver for small strictly convex box-QPs.
+
+        Minimizes 0.5 * x^T H x - g^T x subject to v_low <= x <= v_high.
+        Returns None on degenerate / slow cases so caller falls back to lsq_linear.
+        """
+        n = x_init.size
+        x = np.clip(x_init, v_low, v_high)
+        # Active set state: -1 = lower bound, 0 = free, +1 = upper bound.
+        state = np.zeros(n, dtype=np.int8)
+        tol = 1e-11
+        state[x <= v_low + tol] = -1
+        state[x >= v_high - tol] = 1
+        fixed_eq = (v_high - v_low) <= tol
+        state[fixed_eq] = -1
+        x[fixed_eq] = v_low[fixed_eq]
+
+        max_iters = 2 * n + 8
+        for _ in range(max_iters):
+            free_idx = np.flatnonzero(state == 0)
+            if free_idx.size > 0:
+                act_idx = np.flatnonzero(state != 0)
+                rhs = g_vec[free_idx].copy()
+                if act_idx.size > 0:
+                    rhs -= h_mat[np.ix_(free_idx, act_idx)] @ x[act_idx]
+                h_ff = h_mat[np.ix_(free_idx, free_idx)]
+                _, x_f_star, info = dposv(h_ff, rhs, lower=0, overwrite_a=0, overwrite_b=0)
+                if info != 0 or not np.isfinite(x_f_star).all():
+                    return None
+                lo_f = v_low[free_idx]
+                hi_f = v_high[free_idx]
+                if np.any(x_f_star < lo_f - tol) or np.any(x_f_star > hi_f + tol):
+                    p_f = x_f_star - x[free_idx]
+                    alpha = 1.0
+                    block_pos = -1
+                    block_side = 0
+                    for local_i in range(free_idx.size):
+                        pi = float(p_f[local_i])
+                        xi = float(x[free_idx[local_i]])
+                        if pi < -1e-15:
+                            a_cand = (float(lo_f[local_i]) - xi) / pi
+                            if a_cand < alpha:
+                                alpha = a_cand
+                                block_pos = local_i
+                                block_side = -1
+                        elif pi > 1e-15:
+                            a_cand = (float(hi_f[local_i]) - xi) / pi
+                            if a_cand < alpha:
+                                alpha = a_cand
+                                block_pos = local_i
+                                block_side = 1
+                    alpha = max(0.0, min(1.0, alpha))
+                    x[free_idx] = np.clip(x[free_idx] + alpha * p_f, lo_f, hi_f)
+                    if block_pos >= 0:
+                        gi = int(free_idx[block_pos])
+                        state[gi] = block_side
+                        x[gi] = v_low[gi] if block_side < 0 else v_high[gi]
+                    continue
+                x[free_idx] = np.clip(x_f_star, lo_f, hi_f)
+
+            # Check KKT optimality on active bounds: grad = H x - g.
+            grad = h_mat @ x - g_vec
+            worst_viol = 0.0
+            release_idx = -1
+            for i in range(n):
+                if fixed_eq[i]:
+                    continue
+                st = int(state[i])
+                if st == -1 and grad[i] < -tol:
+                    viol = -float(grad[i])
+                    if viol > worst_viol:
+                        worst_viol = viol
+                        release_idx = i
+                elif st == 1 and grad[i] > tol:
+                    viol = float(grad[i])
+                    if viol > worst_viol:
+                        worst_viol = viol
+                        release_idx = i
+            if release_idx < 0:
+                return x
+            state[release_idx] = 0
+        return None
+
     def _bounded_qp(
         self,
         groups: Sequence[_VelocityGroup],
@@ -453,8 +550,27 @@ class GeneralVelocityIK:
                 velocities.update(zip(g.names, dq_star.tolist()))
                 continue
 
+            # Fast exact active-set Cholesky box-QP for small systems (avoids scipy overhead).
+            n_dof = len(g.names)
+            if n_dof <= 24 and lsq_linear is _ORIG_LSQ_LINEAR:
+                h_mat = g.jac.T @ g.jac
+                if g.joint_scales is None:
+                    d2 = g.damping * g.damping
+                    h_mat.flat[:: n_dof + 1] += d2
+                    g_vec = g.jac.T @ target + d2 * g.dq_null
+                else:
+                    inv_s2 = (g.damping / g.joint_scales) ** 2
+                    h_mat.flat[:: n_dof + 1] += inv_s2
+                    g_vec = g.jac.T @ target + inv_s2 * g.dq_null
+                x_as = self._solve_box_qp_active_set(h_mat, g_vec, g.v_low, g.v_high, dq_star)
+                if x_as is not None and np.isfinite(x_as).all():
+                    if not self._twist_error_ok(g.jac, x_as, target, g.ee_row_counts):
+                        return None
+                    velocities.update(zip(g.names, x_as.tolist()))
+                    continue
+
             if g.joint_scales is None:
-                reg = g.damping * np.eye(len(g.names))
+                reg = g.damping * np.eye(n_dof)
                 b_reg = g.damping * g.dq_null
             else:
                 inv_s = g.damping / g.joint_scales
@@ -531,6 +647,7 @@ class GeneralVelocityIK:
         lin: np.ndarray,
         ang: np.ndarray,
         spec: _VelTaskSpec,
+        tool_mount: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         w_ang = self.velocity_config.angular_weight_m
         tool_axes = twist.frame == "tool"
@@ -540,6 +657,7 @@ class GeneralVelocityIK:
                 base_is_moving=base_is_moving,
                 tool_axes=tool_axes,
                 base_is_identity_rot=base_is_identity_rot,
+                tool_mount=tool_mount,
             )
             jac_ee[3:] *= w_ang
             return jac_ee, np.concatenate((lin, w_ang * ang))
@@ -550,6 +668,7 @@ class GeneralVelocityIK:
                 base_is_moving=base_is_moving,
                 tool_axes=tool_axes,
                 base_is_identity_rot=base_is_identity_rot,
+                tool_mount=tool_mount,
             )
             row_parts: list[np.ndarray] = []
             tgt_parts: list[np.ndarray] = []
@@ -562,8 +681,10 @@ class GeneralVelocityIK:
                     jac_ang_tool = jac_lin_full[3:]
                     ang_tool = ang
                 else:
-                    # Project base-frame angular Jacobian & twist into tool axes so tool-Z spin is free.
+                    # Project base-frame angular Jacobian & twist into physical tool axes so tool-Z spin is free.
                     r_base_ee = (data.oMf[base_id].inverse() * data.oMf[ee_id]).rotation
+                    if tool_mount is not None:
+                        r_base_ee = r_base_ee @ tool_mount[1]
                     jac_ang_tool = r_base_ee.T @ jac_lin_full[3:]
                     ang_tool = r_base_ee.T @ ang
                 wo = spec.weights[3 + spec.ori_idx] * w_ang
@@ -573,12 +694,38 @@ class GeneralVelocityIK:
             tgt_out = tgt_parts[0] if len(tgt_parts) == 1 else np.concatenate(tgt_parts)
             return jac_out, tgt_out
 
-        # General masked 6D Cartesian task (position_only, orientation_only, position_yaw, custom).
+        if spec.mode_kind == "position_yaw":
+            # Always express position_yaw in base axes so yaw constrains base-Z rotation
+            # even when the incoming Twist is specified in tool axes.
+            jac_ee = self.kinematics._relative_jacobian(
+                model, data, base_id, ee_id, v_idx,
+                base_is_moving=base_is_moving,
+                tool_axes=False,
+                base_is_identity_rot=base_is_identity_rot,
+                tool_mount=tool_mount,
+            )
+            if tool_axes:
+                r_base_ee = (data.oMf[base_id].inverse() * data.oMf[ee_id]).rotation
+                if tool_mount is not None:
+                    r_base_ee = r_base_ee @ tool_mount[1]
+                lin_b = r_base_ee @ lin
+                ang_b = r_base_ee @ ang
+            else:
+                lin_b = lin
+                ang_b = ang
+            jac_ee[3:] *= w_ang
+            vec = np.concatenate((lin_b, w_ang * ang_b))
+            idx = spec.active_idx
+            w_act = spec.weights[idx]
+            return w_act[:, None] * jac_ee[idx], w_act * vec[idx]
+
+        # General masked 6D Cartesian task (position_only, orientation_only, custom).
         jac_ee = self.kinematics._relative_jacobian(
             model, data, base_id, ee_id, v_idx,
             base_is_moving=base_is_moving,
             tool_axes=tool_axes,
             base_is_identity_rot=base_is_identity_rot,
+            tool_mount=tool_mount,
         )
         jac_ee[3:] *= w_ang
         vec = np.concatenate((lin, w_ang * ang))
@@ -589,7 +736,9 @@ class GeneralVelocityIK:
     def _manipulability_gradient(
         self,
         model: pin.Model,
+        data_cur: pin.Data,
         q_vec: np.ndarray,
+        g_joints: Sequence[str],
         q_idx: np.ndarray,
         v_idx: np.ndarray,
         base_id: int,
@@ -603,8 +752,128 @@ class GeneralVelocityIK:
         task_specs: Mapping[str, _VelTaskSpec],
         jac_base: np.ndarray,
         joint_scales: np.ndarray | None,
+        tool_mounts: Mapping[str, tuple[np.ndarray, np.ndarray]] | None = None,
     ) -> np.ndarray:
-        """Compute forward-difference gradient of 0.5 * log det(J_s J_s^T + eps I)."""
+        """Compute exact analytical gradient of 0.5 * log det(J_s J_s^T + eps I).
+
+        Uses closed-form spatial Lie-bracket derivatives dJ/dq_k with zero extra
+        Pinocchio FK/Jacobian passes whenever all task rows are fixed in base axes
+        (or full-6D tool axes, which is orthogonally invariant), falling back to
+        forward finite differences for moving bases or rotated partial task frames.
+        """
+        can_analytic = (not base_is_moving) and all(
+            (task_specs[name].mode_kind in ("cartesian", "position_yaw"))
+            and (command_map[name].frame == "base" or task_specs[name].is_full_6d)
+            for name in group_ees
+        )
+        n_g = len(g_joints)
+        if can_analytic and n_g > 0:
+            w_ang = self.velocity_config.angular_weight_m
+            cache_key = (id(model), tuple(g_joints), tuple(group_ees))
+            chain_masks = self._manip_chain_cache.get(cache_key)
+            if chain_masks is None:
+                jid_map = (
+                    self._full_joint_ids
+                    if (self._require_full and model is self._full_model)
+                    else self.kinematics.joint_ids
+                )
+                g_jids = [int(jid_map[jn]) for jn in g_joints]
+                sup_sets = [set(int(x) for x in model.supports[jid]) for jid in g_jids]
+                chain_masks = []
+                for name in group_ees:
+                    ee_jset = set(self.kinematics.ee_joint_names[name])
+                    in_ee = np.array([jn in ee_jset for jn in g_joints], dtype=bool)
+                    k_anc_i = np.zeros((n_g, n_g), dtype=bool)
+                    k_eq_i = np.zeros((n_g, n_g), dtype=bool)
+                    for k in range(n_g):
+                        if not in_ee[k]:
+                            continue
+                        jid_k = g_jids[k]
+                        for i in range(n_g):
+                            if not in_ee[i]:
+                                continue
+                            if k == i:
+                                k_eq_i[k, i] = True
+                            elif jid_k in sup_sets[i]:
+                                k_anc_i[k, i] = True
+                    chain_masks.append((k_anc_i, k_anc_i | k_eq_i, k_anc_i.T))
+                self._manip_chain_cache[cache_key] = chain_masks
+
+            ee_jfulls: list[tuple[np.ndarray, _VelTaskSpec]] = []
+            j_work_rows: list[np.ndarray] = []
+            for name in group_ees:
+                spec = task_specs[name]
+                tm = None if tool_mounts is None else tool_mounts.get(name)
+                j6 = self.kinematics._relative_jacobian(
+                    model, data_cur, base_id, ee_id_map[name], v_idx,
+                    base_is_moving=False,
+                    tool_axes=False,
+                    base_is_identity_rot=base_is_identity_rot,
+                    tool_mount=tm,
+                )
+                ee_jfulls.append((j6, spec))
+                j6_w = j6.copy()
+                j6_w[3:] *= w_ang
+                if spec.is_full_6d:
+                    j_work_rows.append(j6_w)
+                else:
+                    idx = spec.active_idx
+                    j_work_rows.append(spec.weights[idx, None] * j6_w[idx])
+
+            j_work = j_work_rows[0] if len(j_work_rows) == 1 else np.vstack(j_work_rows)
+            js0 = j_work if joint_scales is None else (j_work * joint_scales[None, :])
+            m = js0.shape[0]
+            m_mat = js0 @ js0.T
+            m_mat.flat[:: m + 1] += 1e-12
+            _, w_mat, info = dposv(m_mat, js0, lower=0, overwrite_a=0, overwrite_b=0)
+            if info == 0 and np.isfinite(w_mat).all():
+                if joint_scales is not None:
+                    w_mat = w_mat * joint_scales[None, :]
+                grad = np.zeros(n_g, dtype=float)
+                r0 = 0
+                for (j6, spec), (k_anc_i, k_anc_eq_i, i_anc_k) in zip(ee_jfulls, chain_masks):
+                    r_cnt = 6 if spec.is_full_6d else spec.active_idx.size
+                    w_ee = w_mat[r0 : r0 + r_cnt]
+                    r0 += r_cnt
+
+                    # Map weighted sensitivity rows back into a (6, n_g) array matching raw j6.
+                    if spec.is_full_6d:
+                        w6 = w_ee.copy()
+                        w6[3:] *= w_ang
+                    else:
+                        w6 = np.zeros((6, n_g), dtype=float)
+                        idx = spec.active_idx
+                        w6[idx] = spec.weights[idx, None] * w_ee
+                        w6[3:] *= w_ang
+
+                    # Vectorized cross products: wk_x_ui[:, k, i] = w_k x u_i (shape (3, n_g, n_g)).
+                    u0, u1, u2 = j6[0], j6[1], j6[2]
+                    w0, w1, w2 = j6[3], j6[4], j6[5]
+                    c_wu0 = w1[:, None] * u2[None, :] - w2[:, None] * u1[None, :]
+                    c_wu1 = w2[:, None] * u0[None, :] - w0[:, None] * u2[None, :]
+                    c_wu2 = w0[:, None] * u1[None, :] - w1[:, None] * u0[None, :]
+
+                    # d(u_i)/dq_k = (w_k x u_i) if k <= i else (w_i x u_k) if i < k.
+                    # Note (w_i x u_k) at (k, i) is simply c_wu.T!
+                    du0 = np.where(k_anc_eq_i, c_wu0, 0.0) + np.where(i_anc_k, c_wu0.T, 0.0)
+                    du1 = np.where(k_anc_eq_i, c_wu1, 0.0) + np.where(i_anc_k, c_wu1.T, 0.0)
+                    du2 = np.where(k_anc_eq_i, c_wu2, 0.0) + np.where(i_anc_k, c_wu2.T, 0.0)
+                    grad += du0 @ w6[0] + du1 @ w6[1] + du2 @ w6[2]
+
+                    if np.any(w6[3:]):
+                        c_ww0 = w1[:, None] * w2[None, :] - w2[:, None] * w1[None, :]
+                        c_ww1 = w2[:, None] * w0[None, :] - w0[:, None] * w2[None, :]
+                        c_ww2 = w0[:, None] * w1[None, :] - w1[:, None] * w0[None, :]
+                        dw0 = np.where(k_anc_i, c_ww0, 0.0)
+                        dw1 = np.where(k_anc_i, c_ww1, 0.0)
+                        dw2 = np.where(k_anc_i, c_ww2, 0.0)
+                        grad += dw0 @ w6[3] + dw1 @ w6[4] + dw2 @ w6[5]
+
+                if joint_scales is not None:
+                    grad *= joint_scales * joint_scales
+                return grad
+
+        # Fallback: forward finite differences for moving base / tool-rotated partial tasks.
         data = self._get_scratch_data(model)
         eps_q = 1e-4
         m = jac_base.shape[0]
@@ -629,6 +898,7 @@ class GeneralVelocityIK:
                     lin=lin_by_ee[name],
                     ang=ang_by_ee[name],
                     spec=task_specs[name],
+                    tool_mount=None if tool_mounts is None else tool_mounts.get(name),
                 )[0]
                 for name in group_ees
             ]
@@ -651,6 +921,7 @@ class GeneralVelocityIK:
         max_joint_acc: float | Mapping[str, float] | None = None,
         task_mode: str | Mapping[str, str] | None = None,
         task_weights: Sequence[float] | Mapping[str, Sequence[float]] | None = None,
+        tool_mounts: Mapping[str, tuple[np.ndarray, np.ndarray]] | None = None,
     ) -> VelocityResult:
         """Solve joint velocities for one or more named end-effector twists."""
         q_red, q_full = self._parse_positions(positions)
@@ -791,6 +1062,7 @@ class GeneralVelocityIK:
                     lin=lin_by_ee[name],
                     ang=ang_by_ee[name],
                     spec=task_specs[name],
+                    tool_mount=None if tool_mounts is None else tool_mounts.get(name),
                 )
                 rows.append(j_ee)
                 target_parts.append(t_ee)
@@ -827,9 +1099,9 @@ class GeneralVelocityIK:
                 posture = cfg.posture_gain * (self.kinematics.nominal_q[red_idx] - q_vec[q_idx])
             if cfg.manipulability_gain > 0.0 and len(g_joints) > jac.shape[0]:
                 m_grad = self._manipulability_gradient(
-                    model, q_vec, q_idx, v_idx, base_id, base_is_moving, base_is_identity_rot,
-                    ee_id_map, group_ees, command_map, lin_by_ee, ang_by_ee, task_specs,
-                    jac, joint_scales,
+                    model, data, q_vec, g_joints, q_idx, v_idx, base_id, base_is_moving,
+                    base_is_identity_rot, ee_id_map, group_ees, command_map, lin_by_ee,
+                    ang_by_ee, task_specs, jac, joint_scales, tool_mounts=tool_mounts,
                 )
                 m_term = cfg.manipulability_gain * m_grad
                 posture = m_term if posture is None else (posture + m_term)

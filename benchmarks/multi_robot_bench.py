@@ -50,6 +50,7 @@ from ik import (
     VelocityIKConfig,
     infer_profile_from_urdf,
 )
+from ik.kinematics import base_yaw_residual_and_jac
 
 
 ARCHETYPE_NAMES: tuple[str, ...] = (
@@ -610,8 +611,8 @@ def _eval_position_case(
             cos_a = float(np.clip(np.dot(z_cur, z_tgt), -1.0, 1.0))
             ori_errs.append(math.acos(cos_a))
         elif task_mode == "position_yaw":
-            r_err = p.rotation @ actual[k].rotation.T
-            ori_errs.append(abs(float(pin.log3(r_err)[2])))
+            yaw_err, _ = base_yaw_residual_and_jac(actual[k].rotation, p.rotation)
+            ori_errs.append(abs(yaw_err))
         else:
             ori_errs.append(float(np.linalg.norm(pin.log3(p.rotation @ actual[k].rotation.T))))
     ori_err = max(ori_errs) if ori_errs else 0.0

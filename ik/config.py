@@ -48,13 +48,19 @@ def resolve_task_weights(
     """Return canonical (mode_kind, 6-tuple weights) for an end-effector task."""
     mode = validate_task_mode(task_mode)
     if task_weights is None:
-        return ("axis_free" if mode == "axis_free" else "cartesian"), _TASK_MODE_WEIGHTS[mode]
+        if mode == "axis_free":
+            return "axis_free", _TASK_MODE_WEIGHTS[mode]
+        if mode == "position_yaw":
+            return "position_yaw", _TASK_MODE_WEIGHTS[mode]
+        return "cartesian", _TASK_MODE_WEIGHTS[mode]
     weights = validate_task_weights(task_weights)
     if mode == "axis_free":
         w5 = (*weights[:5], 0.0)
         if not any(x > 0.0 for x in w5[:5]):
             raise ValueError("axis_free task_weights must have at least one positive component in indices 0..4")
         return "axis_free", w5
+    if mode == "position_yaw" and weights[3] == 0.0 and weights[4] == 0.0 and weights[5] > 0.0:
+        return "position_yaw", weights
     return "cartesian", weights
 
 

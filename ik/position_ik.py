@@ -21,7 +21,7 @@ import pinocchio as pin
 from scipy.linalg.lapack import dposv
 
 from .config import PositionIKConfig, RobotConfig, resolve_task_weights
-from .kinematics import RobotKinematics
+from .kinematics import RobotKinematics, base_yaw_residual_and_jac
 from .types import IKCandidate, IKResult, Pose
 
 
@@ -178,7 +178,12 @@ class GeneralPositionIK:
         cfg = self.ik_config
         mode_kind, w6 = resolve_task_weights(mode, raw_weights)
         w_pos_raw = np.asarray(w6[:3], dtype=float)
-        w_ori_raw = np.asarray(w6[3:5] if mode_kind == "axis_free" else w6[3:], dtype=float)
+        if mode_kind == "axis_free":
+            w_ori_raw = np.asarray(w6[3:5], dtype=float)
+        elif mode_kind == "position_yaw":
+            w_ori_raw = np.asarray([w6[5]], dtype=float)
+        else:
+            w_ori_raw = np.asarray(w6[3:], dtype=float)
         pos_w = cfg.pos_weight * w_pos_raw
         ori_w = cfg.ori_weight * w_ori_raw
         pos_idx = np.flatnonzero(pos_w > 0.0)
@@ -304,21 +309,40 @@ class GeneralPositionIK:
                 else np.asarray(q_init, dtype=float)
             )
             q_init_actual = calibration.measured_to_actual_q(q_meas, self.kinematics)
+        offsets = calibration.joint_offset_vector(self.kinematics)
+        # Shift solver bounds into physical joint space so q_cmd = q_actual - b
+        # strictly respects URDF command limits [lower, upper].
+        kin = self.kinematics
+        eff_low = kin.lower_limits + offsets
+        eff_high = kin.upper_limits + offsets
+        if np.any(kin.continuous_mask):
+            eff_low[kin.continuous_mask] = kin.lower_limits[kin.continuous_mask]
+            eff_high[kin.continuous_mask] = kin.upper_limits[kin.continuous_mask]
+        if "lower_limits_override" not in kwargs and "upper_limits_override" not in kwargs:
+            kwargs = {**kwargs, "lower_limits_override": eff_low, "upper_limits_override": eff_high}
         raw = self.solve(comp_targets, q_init=q_init_actual, **kwargs)
         q_cmd = calibration.actual_to_command_q(raw.q, self.kinematics)
-        candidates = tuple(
-            IKCandidate(
-                q=calibration.actual_to_command_q(c.q, self.kinematics),
-                joint_positions=self.kinematics.q_to_dict(
-                    calibration.actual_to_command_q(c.q, self.kinematics)
-                ),
-                position_errors=dict(c.position_errors),
-                orientation_errors=dict(c.orientation_errors),
-                min_limit_margin=c.min_limit_margin,
-                max_joint_delta=c.max_joint_delta,
+        active_idx = self._group_joint_indices(tuple(target_poses.keys()))[0]
+        cmd_low = kin.lower_limits.copy()
+        cmd_high = kin.upper_limits.copy()
+        cmd_low[kin.continuous_mask], cmd_high[kin.continuous_mask] = -math.inf, math.inf
+
+        def _cmd_margin(q_c: np.ndarray) -> float:
+            return self._limit_margin(q_c, active_idx, cmd_low, cmd_high)
+
+        candidates = []
+        for c in raw.candidates:
+            c_cmd = calibration.actual_to_command_q(c.q, self.kinematics)
+            candidates.append(
+                IKCandidate(
+                    q=c_cmd,
+                    joint_positions=self.kinematics.q_to_dict(c_cmd),
+                    position_errors=dict(c.position_errors),
+                    orientation_errors=dict(c.orientation_errors),
+                    min_limit_margin=_cmd_margin(c_cmd),
+                    max_joint_delta=c.max_joint_delta,
+                )
             )
-            for c in raw.candidates
-        )
         result = IKResult(
             success=raw.success,
             q=q_cmd,
@@ -328,8 +352,8 @@ class GeneralPositionIK:
             iterations=raw.iterations,
             solve_time_s=raw.solve_time_s,
             message=raw.message,
-            min_limit_margin=raw.min_limit_margin,
-            candidates=candidates,
+            min_limit_margin=_cmd_margin(q_cmd),
+            candidates=tuple(candidates),
         )
         self.last_result = result
         return result
@@ -337,26 +361,41 @@ class GeneralPositionIK:
     def get_ee_q(self, q: Sequence[float] | np.ndarray, ee_name: str) -> np.ndarray:
         return self.kinematics.get_ee_q(q, ee_name)
 
-    def _wrapped_mask(self) -> np.ndarray:
+    def _wrapped_mask(
+        self,
+        phys_low: np.ndarray | None = None,
+        phys_high: np.ndarray | None = None,
+    ) -> np.ndarray:
         kin = self.kinematics
+        lo = kin.lower_limits if phys_low is None else phys_low
+        hi = kin.upper_limits if phys_high is None else phys_high
         mask = kin.continuous_mask.copy()
         if self.ik_config.wrap_full_turn_joints:
-            mask |= kin.revolute_mask & (kin.upper_limits - kin.lower_limits >= math.tau - 1e-6)
+            mask |= kin.revolute_mask & (hi - lo >= math.tau - 1e-6)
         return mask
 
     def _wrap_angles_for_limits(
-        self, q: np.ndarray, mask: np.ndarray, q_anchor: np.ndarray, step_cap: float | None,
+        self,
+        q: np.ndarray,
+        mask: np.ndarray,
+        q_anchor: np.ndarray,
+        step_cap: float | None,
+        *,
+        phys_low: np.ndarray | None = None,
+        phys_high: np.ndarray | None = None,
     ) -> np.ndarray:
         """Choose equivalent output angles without introducing a jump in a capped solve."""
         if step_cap is not None or not mask.any():
             return q
         kin = self.kinematics
+        lo_all = kin.lower_limits if phys_low is None else phys_low
+        hi_all = kin.upper_limits if phys_high is None else phys_high
         q = np.array(q, dtype=float, copy=True)
         for j in np.flatnonzero(mask):
             if kin.continuous_mask[j]:
                 q[j] = (q[j] + math.pi) % math.tau - math.pi
                 continue
-            lo, hi = kin.lower_limits[j], kin.upper_limits[j]
+            lo, hi = lo_all[j], hi_all[j]
             # The equivalent nearest the projected anchor is at most one turn
             # outside the interval. Only a sub-microradian seam gap needs clipping.
             anchor = min(hi, max(lo, q_anchor[j]))
@@ -416,6 +455,8 @@ class GeneralPositionIK:
         rng_seed: int | None = 42,
         task_mode: str | Mapping[str, str] | None = None,
         task_weights: Sequence[float] | Mapping[str, Sequence[float]] | None = None,
+        lower_limits_override: np.ndarray | None = None,
+        upper_limits_override: np.ndarray | None = None,
     ) -> IKResult:
         """Solve position IK for one or more configured end-effectors.
 
@@ -462,9 +503,21 @@ class GeneralPositionIK:
         # Preserve unwrapped inputs from previous capped solves. Only physical
         # limits contribute to reported margins, independently of the step box.
         kin = self.kinematics
-        wrapped = self._wrapped_mask()
-        limit_low = kin.lower_limits.copy()
-        limit_high = kin.upper_limits.copy()
+        phys_low = (
+            kin.lower_limits.copy()
+            if lower_limits_override is None
+            else np.asarray(lower_limits_override, dtype=float).reshape(-1).copy()
+        )
+        phys_high = (
+            kin.upper_limits.copy()
+            if upper_limits_override is None
+            else np.asarray(upper_limits_override, dtype=float).reshape(-1).copy()
+        )
+        if phys_low.shape != (self.nq,) or phys_high.shape != (self.nq,) or np.any(phys_low > phys_high):
+            raise ValueError("invalid lower_limits_override / upper_limits_override")
+        wrapped = self._wrapped_mask(phys_low, phys_high)
+        limit_low = phys_low.copy()
+        limit_high = phys_high.copy()
         limit_low[wrapped], limit_high[wrapped] = -math.inf, math.inf
         q_start = self._prepare_q_init(q_init, limit_low, limit_high)
 
@@ -532,7 +585,9 @@ class GeneralPositionIK:
             else np.concatenate([idx for _, _, idx in active_groups])
         )
 
-        q_sol = self._wrap_angles_for_limits(q_start.copy(), wrapped, q_start, wrap_cap_flag)
+        q_sol = self._wrap_angles_for_limits(
+            q_start.copy(), wrapped, q_start, wrap_cap_flag, phys_low=phys_low, phys_high=phys_high
+        )
         total_iters = 0
         pos_errors: dict[str, float] = {}
         ori_errors: dict[str, float] = {}
@@ -556,12 +611,14 @@ class GeneralPositionIK:
                     and all_default_6d
                 ):
                     # Keep the finite scalar model limits for the native solver.
-                    lb = kin.lower_limits if not has_step_cap else low
-                    ub = kin.upper_limits if not has_step_cap else high
+                    lb = phys_low if not has_step_cap else low
+                    ub = phys_high if not has_step_cap else high
                     g_q, g_iters, g_ok, g_pos, g_ori, g_msg = self._solve_group_casadi(
                         group, group_targets, q_sol, lb, ub, pos_tol, ori_tol
                     )
-                    g_q = self._wrap_angles_for_limits(g_q, wrapped, q_start, wrap_cap_flag)
+                    g_q = self._wrap_angles_for_limits(
+                        g_q, wrapped, q_start, wrap_cap_flag, phys_low=phys_low, phys_high=phys_high
+                    )
                     margin = self._limit_margin(g_q, q_idx, low, high)
                     g_cands = [(g_q, g_pos, g_ori, margin)] if g_ok else []
                 else:
@@ -573,6 +630,8 @@ class GeneralPositionIK:
                         max_candidates=max(8, max_cands) if validator is not None else max_cands,
                         deadline=deadline, rng_seed=rng_seed,
                         task_specs=task_specs,
+                        phys_low=phys_low,
+                        phys_high=phys_high,
                     )
                 q_sol = g_q
                 total_iters += g_iters
@@ -799,6 +858,7 @@ class GeneralPositionIK:
             r_err = None
             e_r = None
             e_2d = None
+            yaw_err = 0.0
             if spec.mode_kind == "axis_free":
                 if spec.ori_active:
                     e_2d, phi, _ = _axis_free_residual_and_jac(cur.rotation, target.rotation, None)
@@ -817,6 +877,13 @@ class GeneralPositionIK:
                         task_cost += float(
                             np.dot(spec.ori_weights[spec.ori_idx], e_2d_act * e_2d_act)
                         )
+                else:
+                    ori_errs[name] = 0.0
+            elif spec.mode_kind == "position_yaw":
+                if spec.ori_active:
+                    yaw_err, _ = base_yaw_residual_and_jac(cur.rotation, target.rotation, None)
+                    ori_errs[name] = abs(yaw_err)
+                    task_cost += float(spec.ori_weights[0]) * (yaw_err * yaw_err)
                 else:
                     ori_errs[name] = 0.0
             elif spec.ori_active or spec.raw_ori_zero:
@@ -853,6 +920,8 @@ class GeneralPositionIK:
                             residuals.append(spec.ori_sqrt * e_2d)
                         else:
                             residuals.append(spec.ori_sqrt * e_2d[spec.ori_idx])
+                    elif spec.mode_kind == "position_yaw":
+                        residuals.append(np.array([float(spec.ori_sqrt[0]) * yaw_err], dtype=float))
                     else:
                         assert e_r is not None
                         if spec.uniform_ori:
@@ -885,6 +954,12 @@ class GeneralPositionIK:
                             jac_blocks.append(spec.ori_sqrt[:, None] * j_2d)
                         else:
                             jac_blocks.append(spec.ori_sqrt[:, None] * j_2d[spec.ori_idx])
+                    elif spec.mode_kind == "position_yaw":
+                        _, j_yaw = base_yaw_residual_and_jac(
+                            cur.rotation, target.rotation, jac[3:]
+                        )
+                        assert j_yaw is not None
+                        jac_blocks.append(float(spec.ori_sqrt[0]) * j_yaw)
                     else:
                         assert r_err is not None
                         # R_err changes by a right perturbation -omega_base. J = -de/dq.
@@ -1536,6 +1611,8 @@ class GeneralPositionIK:
         deadline: float | None = None,
         rng_seed: int | None = 42,
         task_specs: Mapping[str, _TaskSpec] | None = None,
+        phys_low: np.ndarray | None = None,
+        phys_high: np.ndarray | None = None,
     ) -> tuple[
         np.ndarray,
         int,
@@ -1552,9 +1629,11 @@ class GeneralPositionIK:
 
         cfg = self.ik_config
         kin = self.kinematics
-        wrapped = self._wrapped_mask()
+        eff_phys_low = kin.lower_limits if phys_low is None else phys_low
+        eff_phys_high = kin.upper_limits if phys_high is None else phys_high
+        wrapped = self._wrapped_mask(eff_phys_low, eff_phys_high)
         check_gap = wrap_cap is None and cfg.wrap_full_turn_joints and np.any(
-            wrapped & (kin.upper_limits - kin.lower_limits < math.tau)
+            wrapped & (eff_phys_high - eff_phys_low < math.tau)
         )
         fallback = step_cap is not None and cfg.proximal_fallback and not diversity
         if step_cap is not None:
@@ -1571,8 +1650,8 @@ class GeneralPositionIK:
             unbounded = ~np.isfinite(lo) | ~np.isfinite(hi)
             if unbounded.any():
                 idx = q_indices[unbounded]
-                lo[unbounded] = np.where(kin.continuous_mask[idx], -math.pi, kin.lower_limits[idx])
-                hi[unbounded] = np.where(kin.continuous_mask[idx], math.pi, kin.upper_limits[idx])
+                lo[unbounded] = np.where(kin.continuous_mask[idx], -math.pi, eff_phys_low[idx])
+                hi[unbounded] = np.where(kin.continuous_mask[idx], math.pi, eff_phys_high[idx])
             inset = 0.15 * (hi - lo) if fallback else 0.0
             nominal = np.clip(kin.nominal_q[q_indices], lo + inset, hi - inset)
             for sub in (nominal, 0.5 * (lo + hi)):
@@ -1603,7 +1682,9 @@ class GeneralPositionIK:
             cost: float = math.inf, margin: float | None = None,
         ) -> tuple[np.ndarray, bool]:
             nonlocal best_q, best_pos, best_ori, best_cost
-            q_cand = self._wrap_angles_for_limits(q, wrapped, q_anchor, wrap_cap)
+            q_cand = self._wrap_angles_for_limits(
+                q, wrapped, q_anchor, wrap_cap, phys_low=eff_phys_low, phys_high=eff_phys_high
+            )
             if check_gap and not np.array_equal(q_cand, q):
                 # Clamping a rounded full-turn limit can matter at tight tolerances.
                 _, _, pe, oe, cost = self._eval_group_errors(
