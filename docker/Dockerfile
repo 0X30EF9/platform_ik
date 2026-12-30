@@ -5,7 +5,6 @@ ARG USER_ID=1000
 ARG GROUP_ID=1000
 ARG USERNAME=rosuser
 ARG INSTALL_CASADI=0
-ARG INSTALL_SIM=0
 
 ENV DEBIAN_FRONTEND=noninteractive \
     ROS_DISTRO=jazzy \
@@ -45,10 +44,9 @@ RUN set -eux; \
 RUN python3 -m venv --system-site-packages /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/venv/bin/pip install --no-cache-dir \
-       "numpy>=1.24" "scipy>=1.10" "pin>=3.0" "roslibpy>=1.6" \
+       "numpy>=1.24" "scipy>=1.10" "pin>=3.0" "roslibpy>=1.6" "opencv-python-headless>=4.8" \
     && /opt/venv/bin/pip install --no-cache-dir --ignore-installed "pytest>=7.4" \
     && if [ "${INSTALL_CASADI}" = "1" ]; then /opt/venv/bin/pip install --no-cache-dir "casadi>=3.6"; fi \
-    && if [ "${INSTALL_SIM}" = "1" ]; then /opt/venv/bin/pip install --no-cache-dir "mujoco>=3.3" "pillow>=10"; fi \
     && mkdir -p /workspaces/platform_ik \
     && chown -R "${USER_ID}:${GROUP_ID}" /opt/venv /workspaces
 
