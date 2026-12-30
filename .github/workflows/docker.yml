@@ -2,7 +2,7 @@ name: Docker
 
 on:
   push:
-    branches: [codex/ubtech-tiangong]
+    branches: [ubtech-tiangong]
     paths:
       - "docker/**"
       - ".devcontainer/**"
@@ -10,7 +10,7 @@ on:
       - "pyproject.toml"
       - ".github/workflows/docker.yml"
   pull_request:
-    branches: [codex/ubtech-tiangong]
+    branches: [ubtech-tiangong]
     paths:
       - "docker/**"
       - ".devcontainer/**"

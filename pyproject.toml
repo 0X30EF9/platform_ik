@@ -19,6 +19,7 @@ dependencies = [
 teleop = ["casadi==3.7.2"]
 casadi = ["casadi>=3.6"]
 ros = ["roslibpy>=1.6"]
+vision = ["opencv-python-headless>=4.8"]
 dev = ["pytest>=7.4"]
 
 [tool.setuptools.packages.find]

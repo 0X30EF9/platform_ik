@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import hashlib
 import logging
+import math
 import threading
 import xml.etree.ElementTree as ET
 
@@ -165,14 +166,45 @@ class RobotKinematics:
         )
         self.continuous_mask = np.zeros(self.nq, dtype=bool)
         self.revolute_mask = np.zeros(self.nq, dtype=bool)
+        self.prismatic_mask = np.zeros(self.nq, dtype=bool)
+        self.joint_types: dict[str, str] = {}
         for name, jid in self.joint_ids.items():
             joint = self.model.joints[jid]
-            self.continuous_mask[joint.idx_q] = name in continuous_names
-            self.revolute_mask[joint.idx_q] = joint.shortname().startswith("JointModelR")
+            is_cont = name in continuous_names
+            short = joint.shortname()
+            is_rev = short.startswith("JointModelR")
+            is_pris = short.startswith("JointModelP")
+            self.continuous_mask[joint.idx_q] = is_cont
+            self.revolute_mask[joint.idx_q] = is_rev
+            self.prismatic_mask[joint.idx_q] = is_pris
+            self.joint_types[name] = (
+                "continuous"
+                if is_cont
+                else ("revolute" if is_rev else ("prismatic" if is_pris else short))
+            )
+        self.is_mixed_chain: bool = bool(
+            np.any(self.prismatic_mask) and np.any(self.revolute_mask)
+        )
 
         # Resolve base frame on reduced model.
         self.base_frame_id = self._resolve_frame_id(self.model, config.base_frame)
         self._base_is_moving = int(self.model.frames[self.base_frame_id].parentJoint) != 0
+        if not self._base_is_moving:
+            base_pl = self.model.frames[self.base_frame_id].placement
+            self._base_is_identity_rot = bool(
+                np.allclose(base_pl.rotation, np.eye(3), atol=1e-15)
+            )
+            self._base_is_identity_pose = bool(
+                self._base_is_identity_rot
+                and np.allclose(base_pl.translation, 0.0, atol=1e-15)
+            )
+            self._static_base_inv: pin.SE3 | None = (
+                None if self._base_is_identity_pose else base_pl.inverse()
+            )
+        else:
+            self._base_is_identity_rot = False
+            self._base_is_identity_pose = False
+            self._static_base_inv = None
 
         # Resolve or register end-effector frames on reduced model.
         self.ee_frame_ids: dict[str, int] = {}
@@ -421,7 +453,13 @@ class RobotKinematics:
 
         cols = self.ee_v_indices[ee_name] if v_indices is None else v_indices
         return rel_pose, self._relative_jacobian(
-            self.model, data, self.base_frame_id, ee_id, cols, base_is_moving=self._base_is_moving
+            self.model,
+            data,
+            self.base_frame_id,
+            ee_id,
+            cols,
+            base_is_moving=self._base_is_moving,
+            base_is_identity_rot=self._base_is_identity_rot,
         )
 
     @staticmethod
@@ -434,9 +472,13 @@ class RobotKinematics:
         *,
         base_is_moving: bool,
         tool_axes: bool = False,
+        base_is_identity_rot: bool = False,
+        tool_mount: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> np.ndarray:
         """Relative twist at the TCP origin, with joint Jacobians and frames up to date."""
         jac_ee = pin.getFrameJacobian(model, data, ee_id, pin.LOCAL_WORLD_ALIGNED).reshape(6, -1)
+        if not base_is_moving and not tool_axes and base_is_identity_rot and tool_mount is None:
+            return jac_ee[:, cols].copy()
         linear, angular = jac_ee[:3, cols], jac_ee[3:, cols]
         if base_is_moving:
             jac_base = pin.getFrameJacobian(
@@ -447,7 +489,18 @@ class RobotKinematics:
             omega = jac_base[3:, cols]
             linear = linear - jac_base[:3, cols] + pin.skew(r) @ omega
             angular = angular - omega
-        rotation = data.oMf[ee_id if tool_axes else base_id].rotation.T
+        if tool_mount is not None:
+            t_mount, r_mount = tool_mount
+            # Physical TCP = T_nom * T_mount => v_phys = v_nom - [R_world_nom @ t_mount]_x @ omega.
+            if float(np.dot(t_mount, t_mount)) > 0.0:
+                lever_world = data.oMf[ee_id].rotation @ t_mount
+                linear = linear - pin.skew(lever_world) @ angular
+            if tool_axes:
+                rotation = (data.oMf[ee_id].rotation @ r_mount).T
+            else:
+                rotation = data.oMf[base_id].rotation.T
+        else:
+            rotation = data.oMf[ee_id if tool_axes else base_id].rotation.T
         result = np.empty((6, len(cols)), dtype=float)
         result[:3] = rotation @ linear
         result[3:] = rotation @ angular
@@ -464,6 +517,8 @@ class RobotKinematics:
             hasher.update(
                 f"|ee={ee.name}:{ee.frame_name}:{ee.parent_joint}:{self.ee_joint_names[ee.name]}".encode("utf-8")
             )
+            if ee.task_mode != "pose" or ee.task_weights is not None:
+                hasher.update(f"|task={ee.task_mode}:{ee.task_weights}".encode("utf-8"))
             if ee.tool_offset is not None:
                 hasher.update(ee.tool_offset.to_matrix().tobytes())
         for name, values in sorted(self._locked_joint_positions.items()):
@@ -473,3 +528,57 @@ class RobotKinematics:
         hasher.update(self.lower_limits.tobytes())
         hasher.update(self.upper_limits.tobytes())
         return hasher.hexdigest()[:16]
+
+
+def base_yaw_residual_and_jac(
+    cur_rot: np.ndarray,
+    target_rot: np.ndarray,
+    jac_ang_base: np.ndarray | None = None,
+) -> tuple[float, np.ndarray | None]:
+    """Exact hemisphere-consistent base-Z yaw error and analytical Jacobian (-de/dq).
+
+    Uses the twist-swing decomposition around base +Z on the hemisphere-aligned
+    relative rotation ``R_rel = R_target' @ R_cur^T``:
+    - Invariant to arbitrary pure roll/pitch swing ``exp([tx, ty, 0])``.
+    - Properly aligns opposite-Z hemispheres (e.g. downward SCARA tool ``Rx(pi)``
+      against an upright ``Pose.from_rpy(0, 0, yaw)`` target) by flipping the
+      target about its local X-axis before taking the relative rotation, so tool-X
+      heading stays exact and ``1 + R_rel[2, 2] >= 1.0`` (singularity-free).
+    """
+    r_rel = target_rot @ cur_rot.T
+    if float(r_rel[2, 2]) < 0.0:
+        # Opposite Z hemispheres (e.g. downward Rx(pi) tool vs upright target):
+        # flip target about its local X-axis (diag(1, -1, -1)) so Z hemispheres match
+        # while preserving horizontal tool-X heading.
+        t_aligned = target_rot.copy()
+        t_aligned[:, 1] = -t_aligned[:, 1]
+        t_aligned[:, 2] = -t_aligned[:, 2]
+        r_rel = t_aligned @ cur_rot.T
+
+    a = float(r_rel[1, 0] - r_rel[0, 1])
+    b = float(r_rel[0, 0] + r_rel[1, 1])
+    rho2 = a * a + b * b
+    if rho2 <= 1e-12:
+        yaw_err = math.atan2(float(r_rel[1, 0]), float(r_rel[0, 0]))
+        if jac_ang_base is None:
+            return yaw_err, None
+        return yaw_err, jac_ang_base[2:3].copy()
+
+    yaw_err = math.atan2(a, b)
+    if jac_ang_base is None:
+        return yaw_err, None
+
+    r02 = float(r_rel[0, 2])
+    r12 = float(r_rel[1, 2])
+    inv_rho2 = 1.0 / rho2
+    # Exact analytical -d(yaw_err)/d(omega_base):
+    # d(yaw_err)/d(omega_base) = [(b*r02 + a*r12)/rho2, (b*r12 - a*r02)/rho2, -1].
+    w_row = np.array(
+        [
+            -(b * r02 + a * r12) * inv_rho2,
+            (a * r02 - b * r12) * inv_rho2,
+            1.0,
+        ],
+        dtype=float,
+    )
+    return yaw_err, (w_row @ jac_ang_base).reshape(1, -1)
