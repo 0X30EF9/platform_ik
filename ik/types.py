@@ -22,6 +22,24 @@ def validate_vector3(value: Sequence[float] | np.ndarray, name: str) -> np.ndarr
     return vector
 
 
+def validate_task_weights(
+    value: Sequence[float] | np.ndarray,
+    name: str = "task_weights",
+) -> tuple[float, float, float, float, float, float]:
+    """Validate a 6D task-axis weight vector [wx, wy, wz, wrx, wry, wrz]."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, (Sequence, np.ndarray)):
+        raise ValueError(f"{name} must be a sequence of six finite non-negative numbers")
+    items = list(value)
+    if len(items) != 6 or any(isinstance(x, bool) for x in items):
+        raise ValueError(f"{name} must contain six finite non-negative numbers")
+    arr = np.asarray(items, dtype=float)
+    if arr.shape != (6,) or not np.isfinite(arr).all() or np.any(arr < 0.0):
+        raise ValueError(f"{name} must contain six finite non-negative numbers")
+    if not np.any(arr > 0.0):
+        raise ValueError(f"{name} must have at least one positive weight")
+    return tuple(float(x) for x in arr)
+
+
 def normalize_quaternion(quat: Sequence[float] | np.ndarray, name: str = "quat") -> np.ndarray:
     """Validate and normalize an [x, y, z, w] quaternion."""
     q = np.asarray(quat, dtype=float)
