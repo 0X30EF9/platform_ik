@@ -74,10 +74,66 @@ def main() -> None:
             lm_pos_mm.append(res.max_position_error * 1000.0)
             lm_ori_deg.append(math.degrees(res.max_orientation_error))
 
-    print(f"[2] GeneralPositionIK (LM) on 100 Real CVTE Targets:")
+    print(f"[2] GeneralPositionIK (LM) on 100 Real CVTE Targets (warm-start ±0.15 rad):")
     print(f"    pass={ok_cnt}/100  median={np.median(lm_ms):.3f}ms  P95={np.percentile(lm_ms, 95):.3f}ms  "
           f"max_pos={np.max(lm_pos_mm):.5f}mm  max_ori={np.max(lm_ori_deg):.5f}deg")
     assert ok_cnt == 100
+
+    # [2b] Additional stress suites: fixed HOME_Q cold-start, near-joint-limit, and unreachable targets
+    q_home = np.array([0.0, 1.30, -1.00, 0.0, 1.05, 0.0], dtype=np.float64)
+    cold_ok, cold_ms, cold_fail_reasons = 0, [], {}
+    for p7 in fks:
+        target = {"ee": Pose(position=np.array(p7[:3]), rotation=quat_to_R(*p7[3:]))}
+        t0 = perf_counter()
+        res = solver.solve(target, q_init=q_home)
+        cold_ms.append((perf_counter() - t0) * 1000.0)
+        if res.success:
+            cold_ok += 1
+        else:
+            key = res.message or "failed"
+            cold_fail_reasons[key] = cold_fail_reasons.get(key, 0) + 1
+    print(f"[2b-1] GeneralPositionIK Fixed-Seed Cold-Start (q_init=HOME_Q, 100 real targets):")
+    print(f"    conv={cold_ok}/100  median={np.median(cold_ms):.3f}ms  P95={np.percentile(cold_ms, 95):.3f}ms  "
+          f"max={np.max(cold_ms):.3f}ms  fails={cold_fail_reasons or 'none'}")
+
+    near_ok, near_ms, near_fails = 0, [], {}
+    rng_lim = np.random.default_rng(123)
+    for k in range(20):
+        q_lim = rng_lim.uniform(kin.lower_limits + 0.15, kin.upper_limits - 0.15)
+        j_pin = k % 6
+        q_lim[j_pin] = (kin.lower_limits[j_pin] + 0.05) if (k % 2 == 0) else (kin.upper_limits[j_pin] - 0.05)
+        tgt_lim = {"ee": kin.forward_kinematics(q_lim)["ee"]}
+        seed_lim = np.clip(q_lim + rng_lim.uniform(-0.15, 0.15, size=6), kin.lower_limits + 0.02, kin.upper_limits - 0.02)
+        t0 = perf_counter()
+        res = solver.solve(tgt_lim, q_init=seed_lim)
+        near_ms.append((perf_counter() - t0) * 1000.0)
+        if res.success:
+            near_ok += 1
+        else:
+            key = res.message or "failed"
+            near_fails[key] = near_fails.get(key, 0) + 1
+    print(f"[2b-2] GeneralPositionIK Near-Limit Targets (20 poses within 0.05 rad of joint bounds):")
+    print(f"    conv={near_ok}/20  median={np.median(near_ms):.3f}ms  P95={np.percentile(near_ms, 95):.3f}ms  "
+          f"max={np.max(near_ms):.3f}ms  fails={near_fails or 'none'}")
+
+    unreach_rej, unreach_ms, unreach_reasons = 0, [], {}
+    p_home_pose = kin.forward_kinematics(q_home)["ee"]
+    for k in range(20):
+        ang = 2.0 * math.pi * k / 20.0
+        r_far = 0.90 + 0.015 * k  # well beyond CARM A3 reach (~0.62 m)
+        tgt_far = {"ee": Pose(position=np.array([r_far * math.cos(ang), r_far * math.sin(ang), 0.35]), rotation=p_home_pose.rotation.copy())}
+        t0 = perf_counter()
+        res = solver.solve(tgt_far, q_init=q_home)
+        unreach_ms.append((perf_counter() - t0) * 1000.0)
+        assert np.all(np.isfinite(res.q)), "Unreachable IK produced NaN/Inf!"
+        if not res.success:
+            unreach_rej += 1
+            key = res.message or "rejected"
+            unreach_reasons[key] = unreach_reasons.get(key, 0) + 1
+    print(f"[2b-3] GeneralPositionIK Unreachable Rejection (20 targets at r=0.90..1.19 m):")
+    print(f"    rejected={unreach_rej}/20  median={np.median(unreach_ms):.3f}ms  P95={np.percentile(unreach_ms, 95):.3f}ms  "
+          f"max={np.max(unreach_ms):.3f}ms  reasons={unreach_reasons}")
+    assert unreach_rej == 20, "All out-of-reach targets must be cleanly rejected!"
 
     vel_ik = GeneralVelocityIK(cfg, VelocityIKConfig(joint_velocity_scale=0.25), kinematics=kin)
     q_cur = np.array([0.0, 1.30, -1.00, 0.0, 1.05, 0.0], dtype=np.float64)
